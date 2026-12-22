@@ -50,6 +50,8 @@
 
 @interface PHRecentsController : NSObject
 @property (copy) NSArray *recentCalls;
+- (void)deleteRecentCalls:(NSArray *)calls;
+- (void)deleteAllRecentCalls;
 @end
 
 @interface MPRecentsTableViewController : UIViewController
@@ -95,8 +97,6 @@ static NSArray<NSString *> *filterTitles(void) { return @[@"전체", @"전화", 
 static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 전체
 
 #define CALL_STATUS_MISSED 8
-
-static BOOL showsOnlyMessages(void) { return gFilter == MCMFilterMessages || gFilter == MCMFilterSpam; }
 static NSDictionary<NSString *, NSString *> *gNames; // 번호 → 표시 이름. 교체만 하고 고치지 않는다
 static NSMutableDictionary<NSString *, MCMEntry *> *gEntries; // uniqueId → 항목. gEntries로 잠근다
 static BOOL gFetching;
@@ -491,6 +491,51 @@ static void replaceTabItem(MPRecentsTableViewController *vc, NSString *title) {
 	vc.tabBarItem = own;
 }
 
+static UIView *largeTitleRow(UINavigationBar *bar) {
+	Class cls = NSClassFromString(@"_UINavigationBarLargeTitleView");
+	for (UIView *view in bar.subviews)
+		if (cls && [view isKindOfClass:cls]) return view;
+	return nil;
+}
+
+// 제목을 윗줄로 올리고, 큰 제목이 있던 줄에 구분 버튼을 검색창과 같은 폭으로 넣는다.
+// 그 줄 안에 넣어야 검색 중이거나 상세 화면으로 갔을 때 줄과 함께 사라진다.
+static void moveTabsBelowTitle(MPRecentsTableViewController *vc, UISegmentedControl *control, NSString *title) {
+	UINavigationBar *bar = vc.navigationController.navigationBar;
+	UIView *row = largeTitleRow(bar);
+	if (!row) return; // 구조가 다르면 원래 자리(윗줄)에 그대로 둔다
+
+	// 큰 제목 줄은 목록을 내리면 접힌다. 움직이지 않는 스크롤 뷰를 대신 지켜보게 해서 늘 펼쳐 둔다.
+	static UIScrollView *still;
+	if (!still) still = [UIScrollView new];
+	[vc setContentScrollView:still forEdge:NSDirectionalRectEdgeTop];
+	[vc setContentScrollView:vc.tableView forEdge:NSDirectionalRectEdgeBottom];
+
+	UINavigationItem *item = vc.navigationItem;
+	UINavigationBarAppearance *appearance = [UINavigationBarAppearance new];
+	[appearance configureWithDefaultBackground];
+	appearance.largeTitleTextAttributes = @{NSForegroundColorAttributeName: UIColor.clearColor};
+	item.standardAppearance = item.scrollEdgeAppearance = appearance;
+	item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+
+	if (![item.titleView isKindOfClass:UILabel.class]) {
+		UILabel *label = [UILabel new];
+		label.text = title;
+		label.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+		label.accessibilityTraits = UIAccessibilityTraitHeader;
+		[label sizeToFit];
+		item.titleView = label;
+	}
+	if (control.superview != row) {
+		const CGFloat left = 41.67, right = 16.33; // 검색창의 좌우 여백
+		row.clipsToBounds = YES;
+		row.userInteractionEnabled = YES;
+		control.frame = CGRectMake(left, 8, bar.bounds.size.width - left - right, 34);
+		control.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+		[row addSubview:control];
+	}
+}
+
 static void setUpHeader(MPRecentsTableViewController *vc) {
 	NSString *title = @"History";
 	vc.title = title;
@@ -508,6 +553,7 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 		[control sizeToFit];
 	}
 	control.selectedSegmentIndex = gFilter;
+	moveTabsBelowTitle(vc, control, title);
 }
 
 static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
@@ -524,19 +570,37 @@ static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISeg
 	[table setContentOffset:CGPointMake(0, -table.adjustedContentInset.top) animated:NO];
 }
 
-// 순정 "지우기"는 어디서 누르든 통화 기록 전체를 지운다. 문자·스팸에서는 목록에서 숨기기만 하고 통화는 건드리지 않는다.
+// 순정 "지우기"는 어디서 누르든 통화 기록 전체를 지운다. 지금 보고 있는 구분의 항목만 지우게 바꾼다.
+// 문자와 스팸은 목록에서 숨기기만 하고 메시지 앱의 문자는 지우지 않는다.
+static void clearFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
+	PHRecentsController *data = vc.recentsController;
+	switch (filter) {
+		case MCMFilterAll:
+			hideAll(NO);
+			[data deleteAllRecentCalls];
+			break;
+		case MCMFilterCalls: [data deleteAllRecentCalls]; break;
+		case MCMFilterMissed: [data deleteRecentCalls:rowsForFilter(data.recentCalls)]; break;
+		case MCMFilterMessages: hideAll(NO); break;
+		case MCMFilterSpam: hideAll(YES); break;
+	}
+	[vc setEditing:NO animated:NO];
+	reloadList();
+}
+
 static void (*o_clear)(id, SEL, id);
 static void h_clear(MPRecentsTableViewController *self, SEL _cmd, id sender) {
-	if (!showsOnlyMessages()) return o_clear(self, _cmd, sender);
-	BOOL spam = gFilter == MCMFilterSpam;
-	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil
-	                                                               message:@"목록에서만 숨깁니다. 메시지 앱의 문자와 통화 기록은 지워지지 않습니다."
-	                                                        preferredStyle:UIAlertControllerStyleActionSheet];
-	[sheet addAction:[UIAlertAction actionWithTitle:spam ? @"모든 스팸 숨기기" : @"모든 문자 숨기기" style:UIAlertActionStyleDestructive handler:^(id _) {
-		hideAll(spam);
-		[self setEditing:NO animated:NO];
-		reloadList();
-	}]];
+	MCMFilter filter = gFilter;
+	NSString *button = @[@"통화·문자 모두 지우기", @"모든 통화 지우기", @"모든 문자 숨기기", @"모든 부재중 전화 지우기", @"모든 스팸 숨기기"][filter];
+	NSString *note = @[
+		@"통화 기록을 모두 지우고 문자는 목록에서 숨깁니다. 메시지 앱의 문자와 스팸 목록은 그대로입니다.",
+		@"통화 기록만 모두 지웁니다. 문자는 그대로입니다.",
+		@"문자만 목록에서 숨깁니다. 메시지 앱의 문자와 통화 기록은 그대로입니다.",
+		@"부재중 전화만 모두 지웁니다. 다른 통화와 문자는 그대로입니다.",
+		@"스팸만 목록에서 숨깁니다. 메시지 앱의 문자와 통화 기록은 그대로입니다.",
+	][filter];
+	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil message:note preferredStyle:UIAlertControllerStyleActionSheet];
+	[sheet addAction:[UIAlertAction actionWithTitle:button style:UIAlertActionStyleDestructive handler:^(id _) { clearFilter(self, filter); }]];
 	[sheet addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
 	[self presentViewController:sheet animated:YES completion:nil];
 }
@@ -749,9 +813,8 @@ static void h_deleteCalls(id self, SEL _cmd, NSArray *calls) {
 
 static void (*o_deleteAll)(id, SEL);
 static void h_deleteAll(id self, SEL _cmd) {
-	if (showsOnlyMessages()) return; // h_clear가 처리한다. 여기로 오더라도 통화 기록은 지우지 않는다
-	if (gFilter == MCMFilterAll) dispatch_async(dispatch_get_main_queue(), ^{ hideAll(NO); });
-	o_deleteAll(self, _cmd);
+	// 전체·전화에서만 허용한다. 다른 구분에서 어떤 경로로든 통화 기록이 통째로 지워지지 않게 막는다
+	if (gFilter == MCMFilterAll || gFilter == MCMFilterCalls) o_deleteAll(self, _cmd);
 }
 
 // 행을 지워 이웃하게 된 항목을 전화 앱이 하나로 묶으려 할 때, 문자와 통화는 묶지 않는다.
@@ -819,7 +882,7 @@ __attribute__((constructor)) static void init(void) {
 			@"viewWillAppear:", @"reloadDataSourceForCalls:", @"recentsController:didChangeCalls:", @"recentCallAtTableViewIndex:",
 			@"tableView:didSelectRowAtIndexPath:", @"recentsController", @"recentCalls", @"setDataSourceNeedsReload:",
 		], missing);
-		requireMethods(RC, @"PHRecentsController", @[@"recentCalls", @"deleteRecentCalls:"], missing);
+		requireMethods(RC, @"PHRecentsController", @[@"recentCalls", @"deleteRecentCalls:", @"deleteAllRecentCalls"], missing);
 		requireMethods(item, @"PHRecentsItem", @[
 			@"setLocalizedTitle:", @"setLocalizedSubtitle:", @"setLocalizedCount:", @"setDate:",
 		], missing);
