@@ -1,0 +1,9 @@
+Package: com.iiian.mcm
+Name: IIIAN_MCM
+Version: 000
+Architecture: iphoneos-arm
+Description: 전화 앱의 최근 통화 목록에 문자(SMS/iMessage) 수발신 기록을 시간순으로 함께 보여줍니다 (iOS 16).
+Maintainer: IIIAN
+Author: IIIAN
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 16.0), firmware (<< 17.0)

@@ -1,0 +1,9 @@
+layout/DEBIAN/* text eol=lf
+*.m text eol=lf
+*.h text eol=lf
+*.c text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.plist text eol=lf
+Makefile text eol=lf
+control text eol=lf

@@ -1,0 +1,15 @@
+# Theos 빌드 산출물
+.theos/
+packages/
+obj/
+*.deb
+
+# 테스트 산출물
+tests/build/
+
+# OS / 기타
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

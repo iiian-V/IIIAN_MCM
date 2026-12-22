@@ -1,0 +1,18 @@
+// sms.db 조회문. tests/test_query.py가 이 파일의 문자열을 그대로 꺼내 검증한다.
+#pragma once
+
+// chat_message_join과 INNER JOIN이므로 "최근 삭제된 항목"의 문자는 나오지 않는다.
+// item_type != 0: 그룹 이름 변경 등 시스템 항목 / associated_message_type != 0: 탭백
+// chat.style 43 = 그룹 대화
+#define MCM_QUERY \
+	"SELECT m.guid, m.text, m.attributedBody, m.date, m.is_from_me, " \
+	"m.cache_has_attachments, h.id, c.ROWID, c.chat_identifier, c.style, c.display_name, " \
+	"CASE WHEN c.style = 43 THEN (SELECT group_concat(h2.id, char(10)) " \
+	"FROM chat_handle_join chj JOIN handle h2 ON h2.ROWID = chj.handle_id " \
+	"WHERE chj.chat_id = c.ROWID) END " \
+	"FROM message m " \
+	"JOIN chat_message_join cmj ON cmj.message_id = m.ROWID " \
+	"JOIN chat c ON c.ROWID = cmj.chat_id " \
+	"LEFT JOIN handle h ON h.ROWID = m.handle_id " \
+	"WHERE m.item_type = 0 AND COALESCE(m.associated_message_type, 0) = 0 " \
+	"ORDER BY m.date DESC, m.ROWID DESC LIMIT ?1"

@@ -1,0 +1,6 @@
+#!/bin/sh
+# 데몬은 전화 앱이 요청할 때만 launchd가 띄운다. 업데이트 시 옛 등록을 먼저 내린다.
+launchctl unload /Library/LaunchDaemons/com.iiian.mcm.reader.plist >/dev/null 2>&1
+launchctl load /Library/LaunchDaemons/com.iiian.mcm.reader.plist >/dev/null 2>&1
+killall -9 MobilePhone >/dev/null 2>&1
+exit 0
