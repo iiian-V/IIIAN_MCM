@@ -493,6 +493,20 @@ static void replaceTabItem(MPRecentsTableViewController *vc, NSString *title) {
 	vc.tabBarItem = own;
 }
 
+// 제목이 차지하는 공간(화면 위쪽 바 시작부터 구분 버튼까지 52pt)을 30% 넓히려고 그 아래 줄을 늘리는 양.
+// 윗줄 높이 44pt는 iOS가 고정하므로 큰 제목 줄의 높이를 대신 늘린다. 훅을 걸지 못하면 0으로 남는다.
+#define TITLE_EXTRA 16
+static CGFloat gTitleExtra;
+
+static CGFloat (*o_titleHeight)(id, SEL, CGSize, NSInteger);
+static CGFloat h_titleHeight(id self, SEL _cmd, CGSize size, NSInteger type) {
+	CGFloat height = o_titleHeight(self, _cmd, size, type);
+	MPRecentsTableViewController *vc = gController;
+	UINavigationController *nav = vc.navigationController;
+	BOOL showing = nav && nav.topViewController == vc && nav.tabBarController.selectedViewController == nav;
+	return showing && height > 0 ? height + gTitleExtra : height;
+}
+
 static UIView *largeTitleRow(UINavigationBar *bar) {
 	Class cls = NSClassFromString(@"_UINavigationBarLargeTitleView");
 	for (UIView *view in bar.subviews)
@@ -532,11 +546,12 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	appearance.largeTitleTextAttributes = @{NSForegroundColorAttributeName: UIColor.clearColor};
 	item.standardAppearance = item.scrollEdgeAppearance = appearance;
 	item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+	[bar setNeedsLayout]; // 늘린 높이를 다시 재게 한다
 
 	if (![item.titleView isKindOfClass:UILabel.class]) {
 		UILabel *label = [UILabel new];
 		label.text = TITLE;
-		label.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+		label.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
 		label.accessibilityTraits = UIAccessibilityTraitHeader;
 		[label sizeToFit];
 		item.titleView = label;
@@ -544,7 +559,7 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	if (control.superview != row) {
 		row.clipsToBounds = YES;
 		row.userInteractionEnabled = YES;
-		control.frame = CGRectMake(SIDE_MARGIN, 8, bar.bounds.size.width - 2 * SIDE_MARGIN, 34);
+		control.frame = CGRectMake(SIDE_MARGIN, 8 + gTitleExtra, bar.bounds.size.width - 2 * SIDE_MARGIN, 34);
 		control.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 		[row addSubview:control];
 	}
@@ -978,6 +993,10 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("performDialRequestForRecentCall:", dial),
 			HOOK("performJoinRequestForRecentCall:", join),
 		};
+		Class titleLayout = NSClassFromString(@"_UINavigationBarLargeTitleViewLayout");
+		const Hook titleHooks[] = {HOOK("_textHeightForSize:titleType:", titleHeight)};
+		if (titleLayout && installHooks(titleLayout, titleHooks, COUNT(titleHooks))) gTitleExtra = TITLE_EXTRA;
+
 		int n = installHooks(RC, itemHooks, COUNT(itemHooks));
 		n += installHooks(RC, dataHooks, COUNT(dataHooks));
 		n += installHooks(VC, controllerHooks, COUNT(controllerHooks));
