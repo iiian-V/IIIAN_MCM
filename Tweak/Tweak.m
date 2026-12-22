@@ -12,6 +12,7 @@
 #import <os/log.h>
 #import <substrate.h>
 #import "MCMMerge.h"
+#import "MCMLabelGuard.h"
 #import "MCMNumbers.h"
 #import "PhoneApp.h"
 
@@ -63,8 +64,8 @@ static MCMEntry *entryForCall(id call) {
 
 #pragma mark - 번호
 
-// 셀의 번호 줄에 쓰는 값. 0으로 시작하는 국내 번호를 넣으면 NiceCaller가 문자 내용 자리를
-// 업체명으로 덮어쓴다. "+82 "(공백 포함)로 두면 덮어쓰지 않고, Ersatz의 "+82 " → "0" 규칙에도 맞는다.
+// 가짜 통화에 넣는 번호. "+82 "(공백 포함)로 두면 NiceCaller가 업체명을 찾는 일이 대부분 없어진다.
+// 그래도 찾아서 덮어쓰는 번호가 있어 화면의 글자는 applyTexts가 따로 지킨다.
 static NSString *numberLine(NSString *handle) {
 	if (isServiceNumber(handle)) return @"대표번호";
 	if ([handle hasPrefix:@"+82"]) return [@"+82 " stringByAppendingString:[handle substringFromIndex:3]];
@@ -112,17 +113,20 @@ static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
 	return [call.uniqueId isEqualToString:uid] ? call : nil;
 }
 
+static NSString *entryBody(MCMEntry *e) {
+	NSArray *lines = [e.messages.firstObject[kMCMBody] componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+	NSString *body = [lines componentsJoinedByString:@" "];
+	if (body.length > 100) body = [body substringWithRange:[body rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 100)]];
+	return body;
+}
+
 static id makeItem(MCMEntry *e) {
 	NSDictionary *m = e.messages.firstObject;
 	PHRecentsItem *item = [(NSClassFromString(@"PHMutableRecentsItem") ?: NSClassFromString(@"PHRecentsItem")) new];
-	NSArray *lines = [m[kMCMBody] componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
-	NSString *body = [lines componentsJoinedByString:@" "];
-	if (body.length > 100)
-		body = [body substringWithRange:[body rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 100)]];
 	item.localizedTitle = entryTitle(e);
 	// iOS 16의 셀은 제목을 이 속성에서 읽는다
 	if ([item respondsToSelector:@selector(setLocalizedValidHandlesTitle:)]) item.localizedValidHandlesTitle = item.localizedTitle;
-	item.localizedSubtitle = body; // 수신·발신은 날짜 칸에 나온다 (h_willDisplay)
+	item.localizedSubtitle = entryBody(e); // 수신·발신은 날짜 칸에 나온다 (applyTexts)
 	if (e.messages.count > 1)
 		item.localizedCount = [NSString stringWithFormat:@"(%lu)", (unsigned long)e.messages.count];
 	item.date = m[kMCMDate];
@@ -712,20 +716,63 @@ static NSString *dateText(NSDate *date) {
 	return [formatter stringFromDate:date];
 }
 
-// 날짜 칸은 "어제\n15:31\n9s"처럼 여러 줄이고 시간과 통화 시간은 다른 트윅이 붙인다. 첫 줄만 바꾼다.
-static void applyDate(UITableViewCell *cell, CHRecentCall *call) {
-	UILabel *label = visibleDateLabel(cell);
-	if (!call.date || !label.text.length) return;
-	NSMutableArray *lines = [[label.text componentsSeparatedByString:@"\n"] mutableCopy];
-	lines[0] = dateText(call.date);
-	MCMEntry *e = entryForCall(call);
-	if (e) {
-		// 문자에는 통화 시간("0s")이 의미가 없으므로 그 자리에 수신·발신을 쓴다
-		if (lines.count > 2) [lines removeObjectsInRange:NSMakeRange(2, lines.count - 2)];
-		[lines addObject:[e.messages.firstObject[kMCMFromMe] boolValue] ? @"발신" : @"수신"];
+// 날짜 칸에는 "어제\n15:31\n9s"처럼 여러 줄이 들어온다. 날짜와 시각은 통화 정보로 직접 쓰고,
+// 나머지(통화 시간, Missed 등)만 다른 트윅이 쓴 것을 남긴다. ExactTimePhone이 시각을 또 붙여도 한 번만 나온다.
+static NSString *dateColumn(NSString *incoming, NSDate *date, NSString *direction) {
+	static NSDateFormatter *clock;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		clock = [NSDateFormatter new];
+		clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+		clock.dateFormat = @"HH:mm";
+	});
+	NSMutableArray *lines = [NSMutableArray arrayWithObjects:dateText(date), [clock stringFromDate:date], nil];
+	if (direction) {
+		[lines addObject:direction]; // 문자에는 통화 시간("0s")이 의미가 없으므로 그 자리에 수신·발신을 쓴다
+	} else {
+		NSArray *given = [incoming componentsSeparatedByString:@"\n"];
+		for (NSUInteger i = 1; i < given.count; i++) {
+			NSString *line = [given[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+			if (line.length && ![lines containsObject:line] && !matches(line, @"^(오전|오후)? ?[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?( ?[AaPp][Mm])?$"))
+				[lines addObject:line];
+		}
 	}
-	NSString *text = [lines componentsJoinedByString:@"\n"];
-	if (![text isEqualToString:label.text]) label.text = text;
+	return [lines componentsJoinedByString:@"\n"];
+}
+
+static UILabel *cellLabel(UITableViewCell *cell, SEL name) {
+	UILabel *label = [cell respondsToSelector:name] ? ((id (*)(id, SEL)) objc_msgSend)(cell, name) : nil;
+	return [label isKindOfClass:UILabel.class] ? label : nil;
+}
+
+static void applyTexts(UITableViewCell *cell, CHRecentCall *call) {
+	MCMEntry *e = entryForCall(call);
+	NSDate *date = call.date;
+	UILabel *dateLabel = visibleDateLabel(cell);
+	if (date && dateLabel) {
+		NSString *direction = !e ? nil : [e.messages.firstObject[kMCMFromMe] boolValue] ? @"발신" : @"수신";
+		if (dateLabel.numberOfLines) dateLabel.numberOfLines = 0;
+		MCMGuardLabel(dateLabel, ^(NSString *incoming) { return dateColumn(incoming, date, direction); });
+	}
+
+	// NiceCaller가 있으면 둘째 줄이 번호, 셋째 줄(ncsecondlabel)이 내용이다. 없으면 둘째 줄이 내용이다.
+	UILabel *title = cellLabel(cell, @selector(titleLabel)), *second = cellLabel(cell, @selector(subtitleLabel));
+	UILabel *third = cellLabel(cell, @selector(ncsecondlabel));
+	if (!e) { // 통화 줄은 다른 트윅이 쓴 글자를 그대로 둔다
+		MCMGuardLabel(title, nil);
+		MCMGuardLabel(second, nil);
+		MCMGuardLabel(third, nil);
+		return;
+	}
+	NSString *name = entryTitle(e), *body = entryBody(e), *handle = withoutSuffix(e.messages.firstObject[kMCMHandle]);
+	NSString *number = isServiceNumber(handle) ? @"대표번호" : domesticNumber(handle);
+	BOOL threeLines = third && !third.isHidden;
+	MCMGuardLabel(title, ^(NSString *incoming) { return name; });
+	MCMGuardLabel(third, ^(NSString *incoming) { return body; });
+	MCMGuardLabel(second, ^NSString *(NSString *incoming) {
+		if (!threeLines) return body;
+		return [incoming hasSuffix:@"\n"] ? [number stringByAppendingString:@"\n"] : number; // 줄바꿈은 NiceCaller가 셋째 줄 자리를 잡는 방법
+	});
 }
 
 // 줄을 꾸미는 일은 두 번 한다. 여러 번 해도 결과가 같다.
@@ -736,7 +783,7 @@ static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cm
 	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
 	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
 	applyIcon(cell, call);
-	applyDate(cell, call);
+	applyTexts(cell, call);
 	return cell;
 }
 
@@ -745,7 +792,7 @@ static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableV
 	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
 	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
 	applyIcon(cell, call);
-	applyDate(cell, call);
+	applyTexts(cell, call);
 }
 
 static void (*o_didSelect)(id, SEL, UITableView *, NSIndexPath *);

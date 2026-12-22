@@ -51,8 +51,10 @@ static inline BOOL MCMIsOutgoing(CHRecentCall *call) { return call.callStatus ==
 @interface MPRecentsTableViewCell : UITableViewCell
 @property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
 @property (readonly) UILabel *titleLabel;
+@property (readonly) UILabel *subtitleLabel;
 @property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
 @property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
+@property (readonly) UILabel *ncsecondlabel;        // NiceCaller의 셋째 줄 (번호 아래)
 @end
 
 NSArray *MCMCurrentCalls(void);               // 문자를 뺀 전체 통화. 메인 스레드에서 부른다 (Tweak.m)
