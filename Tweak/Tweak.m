@@ -15,6 +15,7 @@
 #import "MCMProtocol.h"
 
 #define TITLE @"History"
+#define SIDE_MARGIN 8 // 구분 버튼과 검색창의 좌우 여백
 #define FETCH_LIMIT 5000 // 통화 기록이 몇 달 전까지 있으므로 문자도 그만큼 거슬러 올라간다
 #define UID_PREFIX @"IIIAN_MCM:"
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
@@ -499,6 +500,15 @@ static UIView *largeTitleRow(UINavigationBar *bar) {
 	return nil;
 }
 
+// 전화 앱은 목록 글자에 맞춰 검색창 왼쪽을 42pt 비운다. 구분 버튼과 똑같이 좌우로 꽉 차게 넓힌다.
+static void widenSearchBar(MPRecentsTableViewController *vc) {
+	UISearchBar *bar = vc.navigationItem.searchController.searchBar;
+	SEL sel = NSSelectorFromString(@"_setOverrideContentInsets:forRectEdges:");
+	if (![bar respondsToSelector:sel]) return;
+	((void (*)(id, SEL, UIEdgeInsets, UIRectEdge)) objc_msgSend)(bar, sel, UIEdgeInsetsMake(0, SIDE_MARGIN, 0, SIDE_MARGIN),
+	                                                             UIRectEdgeLeft | UIRectEdgeRight);
+}
+
 // 제목을 윗줄로 올리고, 큰 제목이 있던 줄에 구분 버튼을 검색창과 같은 폭으로 넣는다.
 // 그 줄 안에 넣어야 검색 중이거나 상세 화면으로 갔을 때 줄과 함께 사라진다.
 //
@@ -532,10 +542,9 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 		item.titleView = label;
 	}
 	if (control.superview != row) {
-		const CGFloat left = 41.67, right = 16.33; // 검색창의 좌우 여백
 		row.clipsToBounds = YES;
 		row.userInteractionEnabled = YES;
-		control.frame = CGRectMake(left, 8, bar.bounds.size.width - left - right, 34);
+		control.frame = CGRectMake(SIDE_MARGIN, 8, bar.bounds.size.width - 2 * SIDE_MARGIN, 34);
 		control.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 		[row addSubview:control];
 	}
@@ -553,11 +562,14 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 	if (control.numberOfSegments != titles.count) {
 		[control removeAllSegments];
 		for (NSUInteger i = 0; i < titles.count; i++) [control insertSegmentWithTitle:titles[i] atIndex:i animated:NO];
-		control.apportionsSegmentWidthsByContent = YES;
-		[control sizeToFit];
+		control.apportionsSegmentWidthsByContent = NO; // 칸 폭을 모두 같게
+		NSDictionary *font = @{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightMedium]};
+		[control setTitleTextAttributes:font forState:UIControlStateNormal];
+		[control setTitleTextAttributes:font forState:UIControlStateSelected];
 	}
 	control.selectedSegmentIndex = gFilter;
 	moveTabsBelowTitle(vc);
+	widenSearchBar(vc);
 }
 
 static void scrollToTop(MPRecentsTableViewController *vc) {
@@ -632,6 +644,7 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 	if (positioned) return;
 	positioned = YES;
 	moveTabsBelowTitle(self);
+	widenSearchBar(self);
 	[self.navigationController.view layoutIfNeeded];
 	scrollToTop(self);
 }
