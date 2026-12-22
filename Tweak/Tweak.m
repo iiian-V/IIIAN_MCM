@@ -481,17 +481,21 @@ static void refreshMessages(void) {
 
 #pragma mark - 훅: 목록 화면 (MPRecentsTableViewController)
 
+// 순정 탭 항목은 시스템 항목이라 이름을 바꿀 수 없다. 같은 아이콘의 새 항목으로 바꾸고 배지는 옮긴다.
+static void replaceTabItem(MPRecentsTableViewController *vc, NSString *title) {
+	UITabBarItem *item = vc.tabBarItem;
+	if ([item.title isEqualToString:title]) return;
+	UITabBarItem *own = [[UITabBarItem alloc] initWithTitle:title image:[UIImage systemImageNamed:@"clock.fill"] tag:item.tag];
+	own.badgeValue = item.badgeValue;
+	vc.tabBarItem = own;
+}
+
 static void setUpHeader(MPRecentsTableViewController *vc) {
 	NSString *title = @"History";
 	vc.title = title;
 	vc.navigationItem.title = title;
-	UITabBarItem *item = vc.tabBarItem;
-	if (![item.title isEqualToString:title]) {
-		// 순정 항목은 시스템 항목이라 이름을 바꿀 수 없다. 같은 아이콘의 새 항목으로 바꾸고 배지는 옮긴다.
-		UITabBarItem *own = [[UITabBarItem alloc] initWithTitle:title image:[UIImage systemImageNamed:@"clock.fill"] tag:item.tag];
-		own.badgeValue = item.badgeValue;
-		vc.tabBarItem = own;
-	}
+	// 탭이 전환되는 도중에 바꾸면 선택 표시(파란색)가 풀리므로 전환이 끝난 뒤에 바꾼다
+	dispatch_async(dispatch_get_main_queue(), ^{ replaceTabItem(vc, title); });
 
 	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
