@@ -476,9 +476,18 @@ static UIImage *messageIcon(void) {
 	static UIImage *icon;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		// 발신 통화 아이콘과 같은 글꼴 기준과 크기
+		// 셀 높이는 이 자리 이미지의 크기와 정렬 값에 따라 달라진다. 말풍선을 그대로 넣으면 통화 행과
+		// 높이가 어긋나므로, 발신 통화 아이콘과 같은 틀 안에 그려서 배치를 똑같게 만든다.
 		UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline scale:UIImageSymbolScaleSmall];
-		icon = [UIImage systemImageNamed:@"message.fill" withConfiguration:config];
+		UIImage *call = [UIImage systemImageNamed:@"phone.arrow.up.right.fill" withConfiguration:config];
+		UIImage *bubble = [UIImage systemImageNamed:@"message.fill" withConfiguration:config];
+		CGSize box = call.size;
+		CGFloat scale = MIN(box.width / bubble.size.width, box.height / bubble.size.height);
+		CGSize size = CGSizeMake(bubble.size.width * scale, bubble.size.height * scale);
+		CGRect rect = CGRectMake((box.width - size.width) / 2, (box.height - size.height) / 2, size.width, size.height);
+		icon = [[[UIGraphicsImageRenderer alloc] initWithSize:box] imageWithActions:^(UIGraphicsImageRendererContext *_) { [bubble drawInRect:rect]; }];
+		icon = [[icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] imageWithAlignmentRectInsets:call.alignmentRectInsets];
+		icon = [icon imageWithBaselineOffsetFromBottom:call.baselineOffsetFromBottom];
 	});
 	return icon;
 }
