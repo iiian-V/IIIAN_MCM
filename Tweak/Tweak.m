@@ -12,6 +12,7 @@
 #import <os/log.h>
 #import <substrate.h>
 #import "MCMMerge.h"
+#import "MCMNumbers.h"
 #import "MCMProtocol.h"
 
 #define TITLE @"History"
@@ -75,10 +76,6 @@
 @property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
 @end
 
-@interface CNPhoneNumber (MCMPrivate)
-- (NSString *)formattedStringValue;
-@end
-
 #pragma mark - 문자 항목
 
 @interface MCMEntry : NSObject
@@ -114,29 +111,6 @@ static MCMEntry *entryForCall(id call) {
 }
 
 #pragma mark - 번호
-
-static BOOL matches(NSString *s, NSString *regex) {
-	return [s rangeOfString:regex options:NSRegularExpressionSearch].location != NSNotFound;
-}
-
-// iOS는 필터링한 발신자 번호 뒤에 "(filtered)" 같은 꼬리표를 붙여 저장한다.
-// 대화를 열 때는 원본이 필요하고, 표시와 연락처 검색에는 꼬리표를 뗀다.
-static NSString *withoutSuffix(NSString *handle) {
-	return [handle stringByReplacingOccurrencesOfString:@"\\([a-z_]+\\)$" withString:@"" options:NSRegularExpressionSearch
-	                                              range:NSMakeRange(0, handle.length)];
-}
-
-// 1588-0000 같은 대표번호는 지역번호 0이 붙지 않는다.
-static BOOL isServiceNumber(NSString *handle) {
-	return matches(handle, @"^(\\+82)?1[5-8][0-9]{6}$");
-}
-
-// +821012345678 → 01012345678, +8215880000 → 15880000. 국내 번호가 아니면 그대로 둔다.
-static NSString *domesticNumber(NSString *handle) {
-	if (![handle hasPrefix:@"+82"]) return handle;
-	NSString *rest = [handle substringFromIndex:3];
-	return isServiceNumber(handle) ? rest : [@"0" stringByAppendingString:rest];
-}
 
 // 셀의 번호 줄에 쓰는 값. 0으로 시작하는 국내 번호를 넣으면 NiceCaller가 문자 내용 자리를
 // 업체명으로 덮어쓴다. "+82 "(공백 포함)로 두면 덮어쓰지 않고, Ersatz의 "+82 " → "0" 규칙에도 맞는다.
@@ -410,14 +384,7 @@ static NSString *lookUpName(CNContactStore *store, NSString *original) {
 	NSArray *keys = @[[CNContactFormatter descriptorForRequiredKeysForStyle:CNContactFormatterStyleFullName]];
 	CNContact *contact = [store unifiedContactsMatchingPredicate:predicate keysToFetch:keys error:nil].firstObject;
 	NSString *name = contact ? [CNContactFormatter stringFromContact:contact style:CNContactFormatterStyleFullName] : nil;
-	if (name.length) return name;
-
-	// 국내에서 쓰는 모양으로. 00으로 시작하는 국제발신 번호와 문자로 된 발신자명은 그대로 둔다.
-	NSString *domestic = domesticNumber(handle);
-	if (email || !matches(domestic, @"^\\+?[0-9]+$") || [domestic hasPrefix:@"00"]) return domestic;
-	number = [CNPhoneNumber phoneNumberWithStringValue:domestic];
-	if ([number respondsToSelector:@selector(formattedStringValue)]) name = number.formattedStringValue;
-	return name.length ? name : domestic;
+	return name.length ? name : prettyNumber(handle);
 }
 
 static NSDictionary *namesForMessages(NSArray *messages) {
@@ -905,6 +872,8 @@ static void h_join(id self, SEL _cmd, id call) {
 
 #pragma mark - 설치
 
+void MCMInstallMessagesSearch(void); // MessagesSearch.m
+
 typedef struct { const char *selector; void *hook; void *original; } Hook;
 
 static int installHooks(Class cls, const Hook *hooks, size_t n) {
@@ -935,6 +904,8 @@ static void requireMethods(Class cls, NSString *name, NSArray *selectors, NSMuta
 
 __attribute__((constructor)) static void init(void) {
 	@autoreleasepool {
+		if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) return MCMInstallMessagesSearch();
+
 		gLog = os_log_create("com.iiian.mcm", "tweak");
 		gEntries = [NSMutableDictionary new];
 

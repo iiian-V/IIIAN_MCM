@@ -20,6 +20,8 @@ jobs:
           mkdir -p tests/build
           clang -Wall -Wextra -Werror -fsanitize=address,undefined tests/test_core.c -o tests/build/test_core
           tests/build/test_core
+          clang -Wall -Wextra -Werror -fsanitize=address,undefined tests/test_search.c -o tests/build/test_search
+          tests/build/test_search
           python3 tests/test_query.py
 
       - name: Install prerequisites (ldid, dpkg)

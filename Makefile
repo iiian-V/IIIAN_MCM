@@ -1,13 +1,14 @@
 TARGET := iphone:clang:16.5:16.0
-INSTALL_TARGET_PROCESSES = MobilePhone
+INSTALL_TARGET_PROCESSES = MobilePhone MobileSMS
 
 include $(THEOS)/makefiles/common.mk
 
-# 전화 앱에 주입되는 트윅
+# 전화 앱과 메시지 앱에 주입되는 트윅
 TWEAK_NAME = IIIAN_MCM
 IIIAN_MCM_ARCHS = arm64e
-IIIAN_MCM_FILES = Tweak/Tweak.m
+IIIAN_MCM_FILES = Tweak/Tweak.m Tweak/MessagesSearch.m
 IIIAN_MCM_FRAMEWORKS = UIKit Foundation Contacts
+IIIAN_MCM_LIBRARIES = sqlite3
 IIIAN_MCM_CFLAGS = -fobjc-arc -IShared
 
 # sms.db를 읽기 전용으로 읽어 전화 앱에만 넘기는 데몬

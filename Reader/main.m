@@ -6,9 +6,9 @@
 #import <objc/message.h>
 #import <os/log.h>
 #import <sqlite3.h>
+#import "MCMBody.h"
 #import "MCMProtocol.h"
 #import "MCMQuery.h"
-#import "MCMTypedStream.h"
 
 #define SMS_DB_PATH "/var/mobile/Library/SMS/sms.db"
 #define PHONE_APP_PATH "/Applications/MobilePhone.app/MobilePhone"
@@ -37,25 +37,11 @@ static NSString *columnString(sqlite3_stmt *st, int col) {
 	return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
 }
 
-static NSString *cleanBody(NSString *s) {
-	// U+FFFC는 첨부가 있던 자리 표시 문자
-	s = [s stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
-	s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-	if (s.length > MAX_BODY) {
-		NSRange r = [s rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MAX_BODY)];
-		s = [[s substringWithRange:r] stringByAppendingString:@"…"];
-	}
-	return s;
-}
-
 static NSString *messageBody(sqlite3_stmt *st) {
-	NSString *body = cleanBody(columnString(st, 1));
-	if (!body.length) {
-		const uint8_t *blob = sqlite3_column_blob(st, 2);
-		int n = sqlite3_column_bytes(st, 2);
-		size_t off, len;
-		if (blob && n > 0 && mcm_typedstream_text(blob, (size_t)n, &off, &len))
-			body = cleanBody([[NSString alloc] initWithBytes:blob + off length:len encoding:NSUTF8StringEncoding]);
+	NSString *body = MCMMessageBody(columnString(st, 1), sqlite3_column_blob(st, 2), sqlite3_column_bytes(st, 2));
+	if (body.length > MAX_BODY) {
+		NSRange r = [body rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MAX_BODY)];
+		body = [[body substringWithRange:r] stringByAppendingString:@"…"];
 	}
 	if (body.length) return body;
 	return sqlite3_column_int(st, 5) ? @"첨부 파일" : @"내용 없음";
