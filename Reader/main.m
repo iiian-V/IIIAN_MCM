@@ -12,7 +12,7 @@
 
 #define SMS_DB_PATH "/var/mobile/Library/SMS/sms.db"
 #define PHONE_APP_PATH "/Applications/MobilePhone.app/MobilePhone"
-#define MAX_LIMIT 2000
+#define MAX_LIMIT 5000
 #define MAX_BODY 2000
 #define IDLE_SECONDS 60
 

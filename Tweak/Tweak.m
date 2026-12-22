@@ -14,13 +14,12 @@
 #import "MCMMerge.h"
 #import "MCMProtocol.h"
 
-#define FETCH_LIMIT 1000
+#define FETCH_LIMIT 5000 // 통화 기록이 몇 달 전까지 있으므로 문자도 그만큼 거슬러 올라간다
 #define UID_PREFIX @"IIIAN_MCM:"
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
 #define HIDDEN_BEFORE_KEY @"IIIAN_MCM.hiddenBefore"
 #define MAX_HIDDEN_GUIDS 3000
-// 전화 앱은 최근 통화를 100건 정도만 보관한다. 통화가 이만큼 차 있으면
-// 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
+// 통화가 이만큼 있으면 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
 #define FULL_CALL_LIST 50
 
 #pragma mark - 비공개 클래스
@@ -44,6 +43,7 @@
 @property (nonatomic, copy) NSString *localizedTitle;
 @property (nonatomic, copy) NSString *localizedSubtitle;
 @property (nonatomic, copy) NSString *localizedCount;
+@property (nonatomic, copy) NSString *localizedValidHandlesTitle;
 @property (nonatomic, retain) NSDate *date;
 @end
 
@@ -89,12 +89,45 @@ static MCMEntry *entryForCall(id call) {
 	}
 }
 
+#pragma mark - 번호
+
+static BOOL matches(NSString *s, NSString *regex) {
+	return [s rangeOfString:regex options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+// iOS는 필터링한 발신자 번호 뒤에 "(filtered)" 같은 꼬리표를 붙여 저장한다.
+// 대화를 열 때는 원본이 필요하고, 표시와 연락처 검색에는 꼬리표를 뗀다.
+static NSString *withoutSuffix(NSString *handle) {
+	return [handle stringByReplacingOccurrencesOfString:@"\\([a-z_]+\\)$" withString:@"" options:NSRegularExpressionSearch
+	                                              range:NSMakeRange(0, handle.length)];
+}
+
+// 1588-0000 같은 대표번호는 지역번호 0이 붙지 않는다.
+static BOOL isServiceNumber(NSString *handle) {
+	return matches(handle, @"^(\\+82)?1[5-8][0-9]{6}$");
+}
+
+// +821012345678 → 01012345678, +8215880000 → 15880000. 국내 번호가 아니면 그대로 둔다.
+static NSString *domesticNumber(NSString *handle) {
+	if (![handle hasPrefix:@"+82"]) return handle;
+	NSString *rest = [handle substringFromIndex:3];
+	return isServiceNumber(handle) ? rest : [@"0" stringByAppendingString:rest];
+}
+
+// 셀의 번호 줄에 쓰는 값. 0으로 시작하는 국내 번호를 넣으면 NiceCaller가 문자 내용 자리를
+// 업체명으로 덮어쓴다. "+82 "(공백 포함)로 두면 덮어쓰지 않고, Ersatz의 "+82 " → "0" 규칙에도 맞는다.
+static NSString *numberLine(NSString *handle) {
+	if (isServiceNumber(handle)) return @"대표번호";
+	if ([handle hasPrefix:@"+82"]) return [@"+82 " stringByAppendingString:[handle substringFromIndex:3]];
+	return handle;
+}
+
 static NSString *displayName(NSString *handle) {
 	NSString *name;
 	@synchronized(gEntries) {
 		name = gNames[handle];
 	}
-	return name ?: handle;
+	return name ?: domesticNumber(withoutSuffix(handle));
 }
 
 static NSString *entryTitle(MCMEntry *e) {
@@ -107,7 +140,7 @@ static NSString *entryTitle(MCMEntry *e) {
 }
 
 static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
-	NSString *value = m[kMCMHandle];
+	NSString *value = withoutSuffix(m[kMCMHandle]);
 	Class H = NSClassFromString(@"CHHandle");
 	CHHandle *handle = nil;
 	if ([value containsString:@"@"]) {
@@ -121,7 +154,7 @@ static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
 
 	CHRecentCall *call = [NSClassFromString(@"CHRecentCall") new];
 	call.uniqueId = uid;
-	call.callerId = value;
+	call.callerId = numberLine(value);
 	call.serviceProvider = @"com.apple.Telephony";
 	if (handle) call.remoteParticipantHandles = [NSSet setWithObject:handle];
 	call.date = m[kMCMDate];
@@ -138,6 +171,8 @@ static id makeItem(MCMEntry *e) {
 	if (body.length > 100)
 		body = [body substringWithRange:[body rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 100)]];
 	item.localizedTitle = entryTitle(e);
+	// iOS 16의 셀은 제목을 이 속성에서 읽는다
+	if ([item respondsToSelector:@selector(setLocalizedValidHandlesTitle:)]) item.localizedValidHandlesTitle = item.localizedTitle;
 	item.localizedSubtitle = [NSString stringWithFormat:@"%@: %@", [m[kMCMFromMe] boolValue] ? @"보낸 문자" : @"받은 문자", body];
 	if (e.messages.count > 1)
 		item.localizedCount = [NSString stringWithFormat:@"(%lu)", (unsigned long)e.messages.count];
@@ -284,7 +319,7 @@ static void openConversation(MCMEntry *e) {
 
 static void showDetails(UIViewController *from, MCMEntry *e) {
 	NSDictionary *m = e.messages.firstObject;
-	NSString *handle = m[kMCMHandle];
+	NSString *handle = withoutSuffix(m[kMCMHandle]);
 	NSString *when = [NSDateFormatter localizedStringFromDate:m[kMCMDate]
 	                                                dateStyle:NSDateFormatterMediumStyle
 	                                                timeStyle:NSDateFormatterShortStyle];
@@ -321,7 +356,8 @@ static NSMutableDictionary *nameCache(void) {
 	return cache;
 }
 
-static NSString *lookUpName(CNContactStore *store, NSString *handle) {
+static NSString *lookUpName(CNContactStore *store, NSString *original) {
+	NSString *handle = withoutSuffix(original);
 	BOOL email = [handle containsString:@"@"];
 	CNPhoneNumber *number = email ? nil : [CNPhoneNumber phoneNumberWithStringValue:handle];
 	NSPredicate *predicate = email ? [CNContact predicateForContactsMatchingEmailAddress:handle]
@@ -330,9 +366,13 @@ static NSString *lookUpName(CNContactStore *store, NSString *handle) {
 	CNContact *contact = [store unifiedContactsMatchingPredicate:predicate keysToFetch:keys error:nil].firstObject;
 	NSString *name = contact ? [CNContactFormatter stringFromContact:contact style:CNContactFormatterStyleFullName] : nil;
 	if (name.length) return name;
-	BOOL hasLetters = [handle rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound;
-	if (!hasLetters && [number respondsToSelector:@selector(formattedStringValue)]) name = number.formattedStringValue;
-	return name.length ? name : handle;
+
+	// 국내에서 쓰는 모양으로. 00으로 시작하는 국제발신 번호와 문자로 된 발신자명은 그대로 둔다.
+	NSString *domestic = domesticNumber(handle);
+	if (email || !matches(domestic, @"^\\+?[0-9]+$") || [domestic hasPrefix:@"00"]) return domestic;
+	number = [CNPhoneNumber phoneNumberWithStringValue:domestic];
+	if ([number respondsToSelector:@selector(formattedStringValue)]) name = number.formattedStringValue;
+	return name.length ? name : domestic;
 }
 
 static NSDictionary *namesForMessages(NSArray *messages) {
