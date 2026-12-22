@@ -18,6 +18,8 @@
 #define UID_PREFIX @"IIIAN_MCM:"
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
 #define HIDDEN_BEFORE_KEY @"IIIAN_MCM.hiddenBefore"
+#define HIDDEN_SPAM_BEFORE_KEY @"IIIAN_MCM.hiddenSpamBefore"
+#define FILTER_KEY @"IIIAN_MCM.filter"
 #define MAX_HIDDEN_GUIDS 3000
 // 통화가 이만큼 있으면 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
 #define FULL_CALL_LIST 50
@@ -54,7 +56,11 @@
 @interface MPRecentsTableViewController : UIViewController
 @property (readonly) PHRecentsController *recentsController;
 @property (retain) NSMutableArray *recentCalls;
+@property (readonly) UITableView *tableView;
 @property BOOL dataSourceNeedsReload;
+@property (readonly) UISegmentedControl *tableViewDisplayModeSegmentedControl;
+- (void)setContentUnavailableViewTitle:(NSString *)title;
+- (void)setNavigationItemsForEditing:(BOOL)editing animated:(BOOL)animated;
 - (CHRecentCall *)recentCallAtTableViewIndex:(long long)index;
 - (void)reloadDataSourceForCalls:(NSArray *)calls;
 @end
@@ -81,7 +87,15 @@
 
 static os_log_t gLog;
 static __weak MPRecentsTableViewController *gController;
-static NSArray<NSDictionary *> *gMessages; // 메인 스레드 전용. 최신순, 숨긴 문자 제외
+static NSArray<NSDictionary *> *gMessages; // 메인 스레드 전용. 최신순, 숨긴 문자와 정크 제외
+static NSArray<NSDictionary *> *gSpam;     // 위와 같고 정크만
+
+// 상단 구분 버튼의 순서와 같다
+typedef NS_ENUM(NSInteger, MCMFilter) { MCMFilterAll, MCMFilterCalls, MCMFilterMessages, MCMFilterMissed, MCMFilterSpam };
+static NSArray<NSString *> *filterTitles(void) { return @[@"전체", @"전화", @"문자", @"부재중 전화", @"스팸"]; }
+static MCMFilter gFilter; // 메인 스레드 전용
+
+static BOOL showsOnlyMessages(void) { return gFilter == MCMFilterMessages || gFilter == MCMFilterSpam; }
 static NSDictionary<NSString *, NSString *> *gNames; // 번호 → 표시 이름. 교체만 하고 고치지 않는다
 static NSMutableDictionary<NSString *, MCMEntry *> *gEntries; // uniqueId → 항목. gEntries로 잠근다
 static BOOL gFetching;
@@ -165,7 +179,7 @@ static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
 	call.serviceProvider = @"com.apple.Telephony";
 	if (handle) call.remoteParticipantHandles = [NSSet setWithObject:handle];
 	call.date = m[kMCMDate];
-	call.callStatus = 1; // 받은 통화. 부재중(8)이면 "부재중 통화" 탭과 빨간 글씨에 섞인다
+	call.callStatus = 1; // 받은 통화. 부재중이면 "부재중 전화"와 빨간 글씨에 섞인다
 	if ([call respondsToSelector:@selector(setRead:)]) call.read = YES;
 	return [call.uniqueId isEqualToString:uid] ? call : nil;
 }
@@ -195,10 +209,7 @@ static NSArray *callsWithoutMessages(NSArray *calls) {
 	}]];
 }
 
-// 이미 합친 목록을 다시 넣어도 결과가 같다.
-static NSArray *mergedCalls(NSArray *input) {
-	NSArray *calls = callsWithoutMessages(input);
-	NSArray *messages = gMessages;
+static NSArray *merge(NSArray *calls, NSArray<NSDictionary *> *messages) {
 	if (!messages.count) return calls;
 
 	size_t nc = calls.count, nm = messages.count;
@@ -241,6 +252,21 @@ static NSArray *mergedCalls(NSArray *input) {
 	return result;
 }
 
+// 지금 고른 구분에 보일 목록. 이미 합친 목록을 다시 넣어도 결과가 같다.
+static NSArray *rowsForFilter(NSArray *input) {
+	NSArray *calls = callsWithoutMessages(input);
+	switch (gFilter) {
+		case MCMFilterAll: return merge(calls, gMessages);
+		case MCMFilterCalls: return calls;
+		case MCMFilterMessages: return merge(@[], gMessages);
+		case MCMFilterSpam: return merge(@[], gSpam);
+		case MCMFilterMissed:
+			return [calls filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CHRecentCall *call, id _) {
+				return call.callStatus == 8;
+			}]];
+	}
+}
+
 static void reloadList(void) {
 	MPRecentsTableViewController *vc = gController;
 	if (!vc) return;
@@ -253,8 +279,10 @@ static void reloadList(void) {
 static NSArray *visibleMessages(NSArray *messages) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	NSSet *hidden = [NSSet setWithArray:[defaults arrayForKey:HIDDEN_GUIDS_KEY] ?: @[]];
-	NSDate *before = [defaults objectForKey:HIDDEN_BEFORE_KEY];
+	NSDate *normalBefore = [defaults objectForKey:HIDDEN_BEFORE_KEY];
+	NSDate *spamBefore = [defaults objectForKey:HIDDEN_SPAM_BEFORE_KEY];
 	return [messages filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *m, id _) {
+		NSDate *before = [m[kMCMJunk] boolValue] ? spamBefore : normalBefore;
 		return ![hidden containsObject:m[kMCMGuid]] && !(before && [m[kMCMDate] compare:before] != NSOrderedDescending);
 	}]];
 }
@@ -266,6 +294,13 @@ static void hideEntries(NSArray<MCMEntry *> *entries) {
 	if (hidden.count > MAX_HIDDEN_GUIDS) [hidden removeObjectsInRange:NSMakeRange(0, hidden.count - MAX_HIDDEN_GUIDS)];
 	[defaults setObject:hidden forKey:HIDDEN_GUIDS_KEY];
 	gMessages = visibleMessages(gMessages);
+	gSpam = visibleMessages(gSpam);
+}
+
+static void hideAll(BOOL spam) {
+	[NSUserDefaults.standardUserDefaults setObject:[NSDate date] forKey:spam ? HIDDEN_SPAM_BEFORE_KEY : HIDDEN_BEFORE_KEY];
+	if (spam) gSpam = @[];
+	else gMessages = @[];
 }
 
 #pragma mark - 화면
@@ -399,9 +434,11 @@ static BOOL isValidMessage(NSDictionary *m) {
 }
 
 static void applyMessages(NSArray *messages, NSDictionary *names) {
-	NSArray *visible = visibleMessages(messages);
-	if ([visible isEqualToArray:gMessages] && [names isEqualToDictionary:gNames]) return;
-	gMessages = visible;
+	NSMutableArray *normal = [NSMutableArray array], *spam = [NSMutableArray array];
+	for (NSDictionary *m in visibleMessages(messages)) [[m[kMCMJunk] boolValue] ? spam : normal addObject:m];
+	if ([normal isEqualToArray:gMessages] && [spam isEqualToArray:gSpam] && [names isEqualToDictionary:gNames]) return;
+	gMessages = normal;
+	gSpam = spam;
 	@synchronized(gEntries) {
 		gNames = names;
 	}
@@ -444,6 +481,62 @@ static void refreshMessages(void) {
 
 #pragma mark - 훅: 목록 화면 (MPRecentsTableViewController)
 
+static void setUpHeader(MPRecentsTableViewController *vc) {
+	NSString *title = @"History";
+	vc.title = title;
+	vc.navigationItem.title = title;
+	UITabBarItem *item = vc.tabBarItem;
+	if (![item.title isEqualToString:title]) {
+		// 순정 항목은 시스템 항목이라 이름을 바꿀 수 없다. 같은 아이콘의 새 항목으로 바꾸고 배지는 옮긴다.
+		UITabBarItem *own = [[UITabBarItem alloc] initWithTitle:title image:[UIImage systemImageNamed:@"clock.fill"] tag:item.tag];
+		own.badgeValue = item.badgeValue;
+		vc.tabBarItem = own;
+	}
+
+	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
+	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
+	NSArray *titles = filterTitles();
+	if (control.numberOfSegments != titles.count) {
+		[control removeAllSegments];
+		for (NSUInteger i = 0; i < titles.count; i++) [control insertSegmentWithTitle:titles[i] atIndex:i animated:NO];
+		control.apportionsSegmentWidthsByContent = YES;
+		[control sizeToFit];
+	}
+	control.selectedSegmentIndex = gFilter;
+}
+
+static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
+static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISegmentedControl *sender) {
+	if (sender != self.tableViewDisplayModeSegmentedControl) return o_segmentChanged(self, _cmd, sender);
+	NSInteger index = sender.selectedSegmentIndex;
+	if (index < 0 || index >= (NSInteger)filterTitles().count) return;
+	[self setEditing:NO animated:NO];
+	gFilter = index;
+	[NSUserDefaults.standardUserDefaults setInteger:index forKey:FILTER_KEY];
+	reloadList();
+	if ([self respondsToSelector:@selector(setNavigationItemsForEditing:animated:)]) [self setNavigationItemsForEditing:NO animated:NO];
+	UITableView *table = self.tableView;
+	[table layoutIfNeeded];
+	[table setContentOffset:CGPointMake(0, -table.adjustedContentInset.top) animated:NO];
+}
+
+// 순정 "지우기"는 어디서 누르든 통화 기록 전체를 지운다. 문자·스팸에서는 목록에서 숨기기만 하고 통화는 건드리지 않는다.
+static void (*o_clear)(id, SEL, id);
+static void h_clear(MPRecentsTableViewController *self, SEL _cmd, id sender) {
+	if (!showsOnlyMessages()) return o_clear(self, _cmd, sender);
+	BOOL spam = gFilter == MCMFilterSpam;
+	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil
+	                                                               message:@"목록에서만 숨깁니다. 메시지 앱의 문자와 통화 기록은 지워지지 않습니다."
+	                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+	[sheet addAction:[UIAlertAction actionWithTitle:spam ? @"모든 스팸 숨기기" : @"모든 문자 숨기기" style:UIAlertActionStyleDestructive handler:^(id _) {
+		hideAll(spam);
+		[self setEditing:NO animated:NO];
+		reloadList();
+	}]];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
+	[self presentViewController:sheet animated:YES completion:nil];
+}
+
 static void (*o_viewWillAppear)(id, SEL, BOOL);
 static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
 	gController = self;
@@ -451,13 +544,20 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 	// 비어 있으면 iOS는 목록이 끝에 닿았다고 볼 때 하단 탭 배경을 투명하게 만든다
 	UITabBar *bar = self.tabBarController.tabBar;
 	if (bar && !bar.scrollEdgeAppearance) bar.scrollEdgeAppearance = bar.standardAppearance;
+	setUpHeader(self);
 	refreshMessages();
 }
 
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
-static void h_reloadForCalls(id self, SEL _cmd, NSArray *calls) {
+static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArray *calls) {
 	gController = self;
-	o_reloadForCalls(self, _cmd, NSThread.isMainThread ? mergedCalls(calls) : calls);
+	if (!NSThread.isMainThread) return o_reloadForCalls(self, _cmd, calls);
+	// 거르는 일은 rowsForFilter가 하므로 순정의 "부재중만" 모드(1)는 쓰지 않는다
+	Ivar mode = class_getInstanceVariable(object_getClass(self), "_tableViewDisplayMode");
+	if (mode) *(long long *)((uint8_t *)(__bridge void *)self + ivar_getOffset(mode)) = 0;
+	if ([self respondsToSelector:@selector(setContentUnavailableViewTitle:)])
+		[self setContentUnavailableViewTitle:@[@"기록 없음", @"통화 없음", @"문자 없음", @"부재중 전화 없음", @"스팸 없음"][gFilter]];
+	o_reloadForCalls(self, _cmd, rowsForFilter(calls));
 }
 
 // 원래 구현은 새 통화를 애니메이션으로 끼워 넣는데, 문자가 섞인 목록과 행 수가 어긋나면 크래시한다.
@@ -643,9 +743,8 @@ static void h_deleteCalls(id self, SEL _cmd, NSArray *calls) {
 
 static void (*o_deleteAll)(id, SEL);
 static void h_deleteAll(id self, SEL _cmd) {
-	[NSUserDefaults.standardUserDefaults setObject:[NSDate date] forKey:HIDDEN_BEFORE_KEY];
-	[NSUserDefaults.standardUserDefaults removeObjectForKey:HIDDEN_GUIDS_KEY];
-	dispatch_async(dispatch_get_main_queue(), ^{ gMessages = @[]; });
+	if (showsOnlyMessages()) return; // h_clear가 처리한다. 여기로 오더라도 통화 기록은 지우지 않는다
+	if (gFilter == MCMFilterAll) dispatch_async(dispatch_get_main_queue(), ^{ hideAll(NO); });
 	o_deleteAll(self, _cmd);
 }
 
@@ -704,6 +803,8 @@ __attribute__((constructor)) static void init(void) {
 	@autoreleasepool {
 		gLog = os_log_create("com.iiian.mcm", "tweak");
 		gEntries = [NSMutableDictionary new];
+		NSInteger filter = [NSUserDefaults.standardUserDefaults integerForKey:FILTER_KEY];
+		if (filter > 0 && filter < (NSInteger)filterTitles().count) gFilter = filter;
 
 		Class VC = NSClassFromString(@"MPRecentsTableViewController");
 		Class RC = NSClassFromString(@"PHRecentsController");
@@ -746,6 +847,8 @@ __attribute__((constructor)) static void init(void) {
 
 		const Hook controllerHooks[] = {
 			HOOK("viewWillAppear:", viewWillAppear),
+			HOOK("selectedSegmentDidChangeForSender:", segmentChanged),
+			HOOK("clearButtonAction:", clear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
 			HOOK("recentsController:didChangeCalls:", didChangeCalls),
 			HOOK("tableView:cellForRowAtIndexPath:", cellForRow),

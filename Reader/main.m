@@ -61,56 +61,62 @@ static NSString *messageBody(sqlite3_stmt *st) {
 	return sqlite3_column_int(st, 5) ? @"첨부 파일" : @"내용 없음";
 }
 
+static int appendMessages(sqlite3 *db, NSInteger limit, BOOL junk, NSMutableArray *result) {
+	sqlite3_stmt *st = NULL;
+	int rc = sqlite3_prepare_v2(db, MCM_QUERY, -1, &st, NULL);
+	if (rc != SQLITE_OK) return rc;
+	sqlite3_bind_int64(st, 1, limit);
+	sqlite3_bind_int(st, 2, junk);
+	NSMutableSet *seen = [NSMutableSet set];
+	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+		@autoreleasepool {
+			NSString *guid = columnString(st, 0);
+			BOOL group = sqlite3_column_int(st, 9) == 43;
+			NSArray *people = group ? [columnString(st, 11) componentsSeparatedByString:@"\n"] : nil;
+			// 받은 문자는 보낸 사람, 보낸 문자는 대화 상대(그룹이면 첫 참가자)
+			NSString *handle = columnString(st, 6);
+			if (!handle.length) handle = group ? people.firstObject : columnString(st, 8);
+			if (!guid || !handle.length || [seen containsObject:guid]) continue;
+			[seen addObject:guid];
+
+			// iOS 11 이후는 나노초, 옛 레코드는 초 단위 (둘 다 2001년 기준)
+			double when = (double)sqlite3_column_int64(st, 3);
+			if (when > 1e11) when /= 1e9;
+
+			NSMutableDictionary *d = [@{
+				kMCMGuid: guid,
+				kMCMChat: @(sqlite3_column_int64(st, 7)),
+				kMCMHandle: handle,
+				kMCMFromMe: @(sqlite3_column_int(st, 4) != 0),
+				kMCMBody: messageBody(st),
+				kMCMDate: [NSDate dateWithTimeIntervalSinceReferenceDate:when],
+				kMCMJunk: @(junk),
+			} mutableCopy];
+			if (people.count) d[kMCMParticipants] = people;
+			if (group) d[kMCMGroupName] = columnString(st, 10);
+			[result addObject:d];
+		}
+	}
+	sqlite3_finalize(st);
+	return rc;
+}
+
 static NSArray *readMessages(NSInteger limit, NSString **error) {
 	sqlite3 *db = NULL;
-	sqlite3_stmt *st = NULL;
-	NSMutableArray *result = nil;
+	NSMutableArray *result = [NSMutableArray array];
 
 	int rc = sqlite3_open_v2(SMS_DB_PATH, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL);
 	if (rc == SQLITE_OK) {
 		sqlite3_busy_timeout(db, 2000);
 		sqlite3_exec(db, "PRAGMA query_only = 1", NULL, NULL, NULL);
-		rc = sqlite3_prepare_v2(db, MCM_QUERY, -1, &st, NULL);
-	}
-	if (rc == SQLITE_OK) {
-		sqlite3_bind_int64(st, 1, limit);
-		result = [NSMutableArray array];
-		NSMutableSet *seen = [NSMutableSet set];
-		while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-			@autoreleasepool {
-				NSString *guid = columnString(st, 0);
-				BOOL group = sqlite3_column_int(st, 9) == 43;
-				NSArray *people = group ? [columnString(st, 11) componentsSeparatedByString:@"\n"] : nil;
-				// 받은 문자는 보낸 사람, 보낸 문자는 대화 상대(그룹이면 첫 참가자)
-				NSString *handle = columnString(st, 6);
-				if (!handle.length) handle = group ? people.firstObject : columnString(st, 8);
-				if (!guid || !handle.length || [seen containsObject:guid]) continue;
-				[seen addObject:guid];
-
-				// iOS 11 이후는 나노초, 옛 레코드는 초 단위 (둘 다 2001년 기준)
-				double when = (double)sqlite3_column_int64(st, 3);
-				if (when > 1e11) when /= 1e9;
-
-				NSMutableDictionary *d = [@{
-					kMCMGuid: guid,
-					kMCMChat: @(sqlite3_column_int64(st, 7)),
-					kMCMHandle: handle,
-					kMCMFromMe: @(sqlite3_column_int(st, 4) != 0),
-					kMCMBody: messageBody(st),
-					kMCMDate: [NSDate dateWithTimeIntervalSinceReferenceDate:when],
-				} mutableCopy];
-				if (people.count) d[kMCMParticipants] = people;
-				if (group) d[kMCMGroupName] = columnString(st, 10);
-				[result addObject:d];
-			}
-		}
+		rc = appendMessages(db, limit, NO, result);
+		if (rc == SQLITE_DONE) rc = appendMessages(db, limit, YES, result);
 	}
 	if (rc != SQLITE_DONE) {
 		*error = [NSString stringWithFormat:@"sms.db 읽기 실패 (%d: %s)", db ? sqlite3_extended_errcode(db) : rc,
 		                                    db ? sqlite3_errmsg(db) : sqlite3_errstr(rc)];
 		result = nil;
 	}
-	sqlite3_finalize(st);
 	sqlite3_close(db);
 	return result;
 }

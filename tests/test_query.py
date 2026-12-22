@@ -30,14 +30,14 @@ rows = [
     ('tapback', '좋아요', None, 600, 0, 0, 1, 0, 2001, 1),
     ('deleted', '삭제됨', None, 700, 0, 0, 1, 0, 0, None),
     ('short', '[Web발신]', None, 800, 0, 0, 3, 0, 0, 3),   # 알 수 없는 발신자: 보인다
-    ('junk', '광고', None, 900, 0, 0, 4, 0, 0, 4),          # 정크: 안 보인다
+    ('junk', '광고', None, 900, 0, 0, 4, 0, 0, 4),          # 정크: 따로 조회한다
 ]
 for i, (*m, chat) in enumerate(rows, 1):
     db.execute('INSERT INTO message VALUES (?,?,?,?,?,?,?,?,?,?)', (i, *m))
     if chat:
         db.execute('INSERT INTO chat_message_join VALUES (?,?)', (chat, i))
 
-got = db.execute(query, (100,)).fetchall()
+got = db.execute(query, (100, 0)).fetchall()
 assert [r[0] for r in got] == ['short', 'group-out', 'group-in', 'out', 'in'], got
 by = {r[0]: r for r in got}
 assert by['out'][6] is None and by['out'][8] == '+821011112222'       # 보낸 문자: 상대는 chat_identifier
@@ -45,5 +45,6 @@ assert by['in'][6] == '+821011112222' and by['in'][11] is None
 assert by['group-in'][6] == '+821033334444' and by['group-in'][10] == '가족'
 assert sorted(by['group-out'][11].split('\n')) == ['+821011112222', '+821033334444']
 assert len(got[0]) == 12
-assert [r[0] for r in db.execute(query, (2,))] == ['short', 'group-out']
+assert [r[0] for r in db.execute(query, (2, 0))] == ['short', 'group-out']
+assert [r[0] for r in db.execute(query, (100, 1))] == ['junk']
 print('query: ok')

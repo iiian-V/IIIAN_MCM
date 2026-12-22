@@ -15,9 +15,11 @@
 #define kMCMFromMe @"fromMe"             // NSNumber BOOL
 #define kMCMBody @"body"                 // NSString
 #define kMCMDate @"date"                 // NSDate
+#define kMCMJunk @"junk"                 // NSNumber BOOL, 메시지 앱이 정크로 분류한 대화
 
 @protocol MCMReaderProtocol
-// 성공: binary plist(최신순 메시지 배열), error=nil / 실패: data=nil, error=이유
+// limit은 일반 문자와 정크에 각각 적용된다.
+// 성공: binary plist(일반 문자 최신순, 이어서 정크 최신순), error=nil / 실패: data=nil, error=이유
 - (void)fetchRecentMessagesWithLimit:(NSInteger)limit
                                reply:(void (^)(NSData *data, NSString *error))reply;
 @end
