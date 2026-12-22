@@ -59,6 +59,10 @@
 - (void)reloadDataSourceForCalls:(NSArray *)calls;
 @end
 
+@interface MPRecentsTableViewCell : UITableViewCell
+@property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
+@end
+
 @interface CNPhoneNumber (MCMPrivate)
 - (NSString *)formattedStringValue;
 @end
@@ -463,6 +467,53 @@ static void h_didChangeCalls(MPRecentsTableViewController *self, SEL _cmd, id co
 	}
 }
 
+static UIImage *messageIcon(void) {
+	static UIImage *icon;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		// 발신 통화 아이콘과 같은 글꼴 기준과 크기
+		UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline scale:UIImageSymbolScaleSmall];
+		icon = [UIImage systemImageNamed:@"message.fill" withConfiguration:config];
+	});
+	return icon;
+}
+
+static const void *kCallIcon = &kCallIcon;
+
+static UIImageView *iconView(UITableViewCell *cell) {
+	return [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
+}
+
+// 전화 앱은 셀을 재사용할 때 아이콘 이미지를 남겨 두고 숨기기만 한다.
+// 되돌려 놓지 않으면 다음에 이 셀을 쓰는 발신 통화에 말풍선이 나온다.
+static void restoreCallIcon(UITableViewCell *cell) {
+	UIImageView *view = iconView(cell);
+	if (view && view.image == messageIcon()) view.image = objc_getAssociatedObject(view, kCallIcon);
+}
+
+static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
+static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
+	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
+	if (!entryForCall([self recentCallAtTableViewIndex:indexPath.row])) {
+		restoreCallIcon(cell);
+		return cell;
+	}
+	UIImageView *view = iconView(cell);
+	if (!view) return cell;
+	if (view.image != messageIcon()) {
+		objc_setAssociatedObject(view, kCallIcon, view.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		view.image = messageIcon();
+	}
+	view.hidden = NO;
+	return cell;
+}
+
+static void (*o_prepareForReuse)(id, SEL);
+static void h_prepareForReuse(UITableViewCell *self, SEL _cmd) {
+	restoreCallIcon(self);
+	o_prepareForReuse(self, _cmd);
+}
+
 static void (*o_didSelect)(id, SEL, UITableView *, NSIndexPath *);
 static void h_didSelect(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
 	MCMEntry *e = entryForCall([self recentCallAtTableViewIndex:indexPath.row]);
@@ -639,6 +690,7 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("viewWillAppear:", viewWillAppear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
 			HOOK("recentsController:didChangeCalls:", didChangeCalls),
+			HOOK("tableView:cellForRowAtIndexPath:", cellForRow),
 			HOOK("tableView:didSelectRowAtIndexPath:", didSelect),
 			HOOK("tableView:accessoryButtonTappedForRowWithIndexPath:", accessory),
 			HOOK("showRecentCallDetailsViewControllerForRecentCall:animated:", showDetails),
@@ -652,7 +704,9 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("performDialRequestForRecentCall:", dial),
 			HOOK("performJoinRequestForRecentCall:", join),
 		};
-		int n = installHooks(RC, itemHooks, COUNT(itemHooks));
+		const Hook cellHooks[] = {HOOK("prepareForReuse", prepareForReuse)};
+		int n = installHooks(NSClassFromString(@"MPRecentsTableViewCell"), cellHooks, COUNT(cellHooks));
+		n += installHooks(RC, itemHooks, COUNT(itemHooks));
 		n += installHooks(RC, dataHooks, COUNT(dataHooks));
 		n += installHooks(VC, controllerHooks, COUNT(controllerHooks));
 		os_log(gLog, "installed %d hooks", n);
