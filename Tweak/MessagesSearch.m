@@ -496,6 +496,7 @@ static NSString *snippet(NSString *body, NSArray<NSString *> *words) {
 	_status.text = status;
 	[self setNeedsLayout];
 	[_table reloadData];
+	[_table layoutIfNeeded]; // 새 길이를 먼저 반영해야 이전 결과의 스크롤 위치로 되돌아가지 않는다
 	[_table setContentOffset:CGPointMake(0, -_table.adjustedContentInset.top) animated:NO];
 }
 
