@@ -14,6 +14,7 @@
 #import "MCMMerge.h"
 #import "MCMProtocol.h"
 
+#define TITLE @"History"
 #define FETCH_LIMIT 5000 // 통화 기록이 몇 달 전까지 있으므로 문자도 그만큼 거슬러 올라간다
 #define UID_PREFIX @"IIIAN_MCM:"
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
@@ -500,7 +501,11 @@ static UIView *largeTitleRow(UINavigationBar *bar) {
 
 // 제목을 윗줄로 올리고, 큰 제목이 있던 줄에 구분 버튼을 검색창과 같은 폭으로 넣는다.
 // 그 줄 안에 넣어야 검색 중이거나 상세 화면으로 갔을 때 줄과 함께 사라진다.
-static void moveTabsBelowTitle(MPRecentsTableViewController *vc, UISegmentedControl *control, NSString *title) {
+//
+// 앱을 막 켰을 때는 그 줄이 아직 없어서, 화면을 배치할 때마다(h_viewWillLayout) 옮겨졌는지 보고 다시 시도한다.
+static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
+	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
+	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
 	UINavigationBar *bar = vc.navigationController.navigationBar;
 	UIView *row = largeTitleRow(bar);
 	if (!row) return; // 구조가 다르면 원래 자리(윗줄)에 그대로 둔다
@@ -520,7 +525,7 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc, UISegmentedCont
 
 	if (![item.titleView isKindOfClass:UILabel.class]) {
 		UILabel *label = [UILabel new];
-		label.text = title;
+		label.text = TITLE;
 		label.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
 		label.accessibilityTraits = UIAccessibilityTraitHeader;
 		[label sizeToFit];
@@ -537,11 +542,10 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc, UISegmentedCont
 }
 
 static void setUpHeader(MPRecentsTableViewController *vc) {
-	NSString *title = @"History";
-	vc.title = title;
-	vc.navigationItem.title = title;
+	vc.title = TITLE;
+	vc.navigationItem.title = TITLE;
 	// 탭이 전환되는 도중에 바꾸면 선택 표시(파란색)가 풀리므로 전환이 끝난 뒤에 바꾼다
-	dispatch_async(dispatch_get_main_queue(), ^{ replaceTabItem(vc, title); });
+	dispatch_async(dispatch_get_main_queue(), ^{ replaceTabItem(vc, TITLE); });
 
 	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
@@ -553,7 +557,7 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 		[control sizeToFit];
 	}
 	control.selectedSegmentIndex = gFilter;
-	moveTabsBelowTitle(vc, control, title);
+	moveTabsBelowTitle(vc);
 }
 
 static void scrollToTop(MPRecentsTableViewController *vc) {
@@ -627,7 +631,19 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 	static BOOL positioned;
 	if (positioned) return;
 	positioned = YES;
+	moveTabsBelowTitle(self);
+	[self.navigationController.view layoutIfNeeded];
 	scrollToTop(self);
+}
+
+static void (*o_viewWillLayout)(id, SEL);
+static void h_viewWillLayout(MPRecentsTableViewController *self, SEL _cmd) {
+	o_viewWillLayout(self, _cmd);
+	// 상세 화면으로 넘어가는 중에는 건드리지 않는다
+	UINavigationController *nav = self.navigationController;
+	if (nav.topViewController != self || !self.view.window || ![self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
+	UIView *row = largeTitleRow(nav.navigationBar);
+	if (row && self.tableViewDisplayModeSegmentedControl.superview != row) moveTabsBelowTitle(self);
 }
 
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
@@ -929,6 +945,7 @@ __attribute__((constructor)) static void init(void) {
 		const Hook controllerHooks[] = {
 			HOOK("viewWillAppear:", viewWillAppear),
 			HOOK("viewDidAppear:", viewDidAppear),
+			HOOK("viewWillLayoutSubviews", viewWillLayout),
 			HOOK("selectedSegmentDidChangeForSender:", segmentChanged),
 			HOOK("clearButtonAction:", clear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
