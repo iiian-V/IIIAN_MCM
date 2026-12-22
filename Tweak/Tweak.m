@@ -61,6 +61,8 @@
 
 @interface MPRecentsTableViewCell : UITableViewCell
 @property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
+@property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
+@property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
 @end
 
 @interface CNPhoneNumber (MCMPrivate)
@@ -508,6 +510,39 @@ static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cm
 	return cell;
 }
 
+static UILabel *visibleDateLabel(UITableViewCell *cell) {
+	MPRecentsTableViewCell *c = (MPRecentsTableViewCell *)cell;
+	UILabel *label = [c respondsToSelector:@selector(ncdatelabel)] ? c.ncdatelabel : nil;
+	if (label && !label.isHidden) return label;
+	label = [c respondsToSelector:@selector(callerDateLabel)] ? c.callerDateLabel : nil;
+	return label.isHidden ? nil : label;
+}
+
+static NSString *dateText(NSDate *date) {
+	static NSDateFormatter *formatter;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		formatter = [NSDateFormatter new];
+		formatter.locale = [NSLocale localeWithLocaleIdentifier:@"ko_KR"];
+		formatter.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+		formatter.dateFormat = @"yyyy-MM-dd (EEE)";
+	});
+	return [formatter stringFromDate:date];
+}
+
+// 날짜 칸은 "어제\n15:31\n9s"처럼 여러 줄이고 시간과 통화 시간은 다른 트윅이 붙인다. 첫 줄만 바꾼다.
+// 다른 트윅들이 셀을 다 만든 다음이어야 하므로 화면에 나오기 직전에 한다.
+static void (*o_willDisplay)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *);
+static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
+	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
+	NSDate *date = [self recentCallAtTableViewIndex:indexPath.row].date;
+	UILabel *label = visibleDateLabel(cell);
+	if (!date || !label.text.length) return;
+	NSMutableArray *lines = [[label.text componentsSeparatedByString:@"\n"] mutableCopy];
+	lines[0] = dateText(date);
+	label.text = [lines componentsJoinedByString:@"\n"];
+}
+
 static void (*o_prepareForReuse)(id, SEL);
 static void h_prepareForReuse(UITableViewCell *self, SEL _cmd) {
 	restoreCallIcon(self);
@@ -542,6 +577,20 @@ static id (*o_reportAction)(id, SEL, id);
 static id h_reportAction(id self, SEL _cmd, id call) {
 	return entryForCall(call) ? nil : o_reportAction(self, _cmd, call);
 }
+
+// 문자 줄을 밀었을 때는 삭제만 남긴다. "리포트"는 통화 신고 버튼이다.
+// iOS 16 전화 앱은 아직 이 옛 방식으로 버튼을 만든다.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static NSArray *(*o_editActions)(id, SEL, UITableView *, NSIndexPath *);
+static NSArray *h_editActions(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
+	NSArray *actions = o_editActions(self, _cmd, tableView, indexPath);
+	if (!entryForCall([self recentCallAtTableViewIndex:indexPath.row])) return actions;
+	return [actions filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UITableViewRowAction *action, id _) {
+		return action.style == UITableViewRowActionStyleDestructive;
+	}]];
+}
+#pragma clang diagnostic pop
 
 static void (*o_showReporting)(id, SEL, id);
 static void h_showReporting(id self, SEL _cmd, id call) {
@@ -694,6 +743,7 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("tableView:didSelectRowAtIndexPath:", didSelect),
 			HOOK("tableView:accessoryButtonTappedForRowWithIndexPath:", accessory),
 			HOOK("showRecentCallDetailsViewControllerForRecentCall:animated:", showDetails),
+			HOOK("tableView:editActionsForRowAtIndexPath:", editActions),
 			HOOK("reportSwipeActionForCall:", reportAction),
 			HOOK("showReportingExtensionForCall:", showReporting),
 		};
@@ -709,6 +759,11 @@ __attribute__((constructor)) static void init(void) {
 		n += installHooks(RC, itemHooks, COUNT(itemHooks));
 		n += installHooks(RC, dataHooks, COUNT(dataHooks));
 		n += installHooks(VC, controllerHooks, COUNT(controllerHooks));
+
+		// iOS 16의 전화 앱에는 없는 메서드라 보통은 새로 추가된다
+		SEL willDisplay = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
+		if (class_getInstanceMethod(VC, willDisplay)) MSHookMessageEx(VC, willDisplay, (IMP)h_willDisplay, (IMP *)&o_willDisplay);
+		else class_addMethod(VC, willDisplay, (IMP)h_willDisplay, "v@:@@@");
 		os_log(gLog, "installed %d hooks", n);
 
 		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(id _) {
