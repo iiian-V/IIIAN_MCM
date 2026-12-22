@@ -43,6 +43,8 @@ static NSArray<NSDictionary *> *gSpam;     // 위와 같고 정크만
 // 상단 구분 버튼의 순서와 같다
 typedef NS_ENUM(NSInteger, MCMFilter) { MCMFilterAll, MCMFilterCalls, MCMFilterMessages, MCMFilterMissed, MCMFilterSpam };
 static NSArray<NSString *> *filterTitles(void) { return @[@"전체", @"전화", @"문자", @"부재중 전화", @"스팸"]; }
+static NSArray *gCalls;   // 메인 스레드 전용. 마지막으로 받은 전체 통화
+NSArray *MCMCurrentCalls(void) { return gCalls; }
 static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 전체
 
 #define CALL_STATUS_MISSED 8
@@ -69,8 +71,6 @@ static NSString *numberLine(NSString *handle) {
 	if ([handle hasPrefix:@"+82"]) return [@"+82 " stringByAppendingString:[handle substringFromIndex:3]];
 	return handle;
 }
-
-BOOL MCMIsMessageRow(id call) { return entryForCall(call) != nil; }
 
 static NSString *displayName(NSString *handle) {
 	NSString *name;
@@ -615,7 +615,12 @@ static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArr
 	if (mode) *(long long *)((uint8_t *)(__bridge void *)self + ivar_getOffset(mode)) = 0;
 	if ([self respondsToSelector:@selector(setContentUnavailableViewTitle:)])
 		[self setContentUnavailableViewTitle:@[@"기록 없음", @"통화 없음", @"문자 없음", @"부재중 전화 없음", @"스팸 없음"][gFilter]];
-	o_reloadForCalls(self, _cmd, rowsForFilter(calls));
+	// NiceCaller는 검색어가 있는 동안 통화 목록을 자기가 거른 것으로 바꿔 돌려준다(이 트윅이 검색을 맡으면 빈 목록).
+	// 그때는 마지막으로 받은 전체 목록을 쓴다.
+	NSArray *real = callsWithoutMessages(calls ?: @[]);
+	if (!real.count && self.navigationItem.searchController.isActive && gCalls.count) real = gCalls;
+	gCalls = real;
+	o_reloadForCalls(self, _cmd, rowsForFilter(real));
 }
 
 // 원래 구현은 새 통화를 애니메이션으로 끼워 넣는데, 문자가 섞인 목록과 행 수가 어긋나면 크래시한다.

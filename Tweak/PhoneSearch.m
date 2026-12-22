@@ -46,19 +46,10 @@ static void openMessage(int64_t rowid) {
 	}];
 }
 
-@interface MCMPhoneSearch : NSObject <UISearchResultsUpdating>
-@property (nonatomic, weak) MPRecentsTableViewController *owner;
-@property (nonatomic, strong) MCMSearchView *view;
-@property (nonatomic, copy) NSArray<MCMParty *> *calls; // 검색을 시작할 때 만든다
-@end
-
-@implementation MCMPhoneSearch
-
-- (NSArray<MCMParty *> *)currentCalls {
-	PHRecentsController *data = self.owner.recentsController;
+// itemForRecentCall:은 자기 큐에서 처리하므로 어느 스레드에서 불러도 된다.
+static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHRecentsController *data) {
 	NSMutableArray *calls = [NSMutableArray array];
-	for (CHRecentCall *call in data.recentCalls) {
-		if (MCMIsMessageRow(call)) continue;
+	for (CHRecentCall *call in source) {
 		PHRecentsItem *item = [data itemForRecentCall:call];
 		NSString *number = withoutSuffix(call.callerId ?: @""), *pretty = prettyNumber(number);
 		unsigned status = call.callStatus;
@@ -72,6 +63,24 @@ static void openMessage(int64_t rowid) {
 		[calls addObject:p];
 	}
 	return calls;
+}
+
+@interface MCMPhoneSearch : NSObject <UISearchResultsUpdating>
+@property (nonatomic, weak) MPRecentsTableViewController *owner;
+@property (nonatomic, strong) MCMSearchView *view;
+@property (nonatomic, copy) NSArray<MCMParty *> *calls; // 검색을 시작할 때 만든다
+@end
+
+@implementation MCMPhoneSearch
+
+- (void)prepare {
+	MCMSearchRefresh(NO);
+	NSArray *source = MCMCurrentCalls();
+	PHRecentsController *data = self.owner.recentsController;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSArray *calls = partiesForCalls(source, data);
+		dispatch_async(dispatch_get_main_queue(), ^{ if (!self.calls) self.calls = calls; });
+	});
 }
 
 - (void)dial:(CHRecentCall *)call {
@@ -97,7 +106,7 @@ static void openMessage(int64_t rowid) {
 		self.view.hidden = YES;
 		[self.view clear];
 		self.calls = nil;
-		if (controller.isActive) MCMSearchRefresh(NO); // 검색창을 연 순간. 치기 시작할 때쯤 준비된다
+		if (controller.isActive) [self prepare]; // 검색창을 연 순간. 치기 시작할 때쯤 준비된다
 		return;
 	}
 	if (!self.view) {
@@ -114,7 +123,7 @@ static void openMessage(int64_t rowid) {
 	[vc.view bringSubviewToFront:self.view];
 	self.view.hidden = NO;
 	[self.view showWaiting];
-	if (!self.calls) self.calls = [self currentCalls];
+	if (!self.calls) self.calls = partiesForCalls(MCMCurrentCalls(), vc.recentsController);
 	MCMSearchView *view = self.view;
 	MCMSearchRun(query, self.calls, ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
 }

@@ -51,6 +51,6 @@
 @property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
 @end
 
-BOOL MCMIsMessageRow(id call);                // 목록에 끼워 넣은 문자 줄인지 (Tweak.m)
+NSArray *MCMCurrentCalls(void);               // 문자를 뺀 전체 통화. 메인 스레드에서 부른다 (Tweak.m)
 NSXPCConnection *MCMReaderConnection(void);   // 데몬 연결. 다 쓰면 invalidate한다 (Tweak.m)
 void MCMAttachPhoneSearch(MPRecentsTableViewController *vc); // 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다 (PhoneSearch.m)
