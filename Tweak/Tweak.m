@@ -473,44 +473,49 @@ static void h_didChangeCalls(MPRecentsTableViewController *self, SEL _cmd, id co
 	}
 }
 
-static const void *kBubble = &kBubble;
+static UIImage *symbol(NSString *name) {
+	return [UIImage systemImageNamed:name withConfiguration:[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline
+	                                                                                                         scale:UIImageSymbolScaleSmall]];
+}
 
-// 말풍선은 발신 통화 아이콘(callTypeIconView)과 같은 위치에 따로 띄운다. 그 뷰에 직접 넣으면
-// 셀 높이가 줄어든다: 이미지가 비어 있을 때 78pt, 들어 있을 때 76.33pt.
-static UIImageView *bubbleView(UITableViewCell *cell) {
-	UIImageView *bubble = objc_getAssociatedObject(cell, kBubble);
-	if (bubble) return bubble;
+static const void *kIconView = &kIconView;
+
+// 발신 통화 아이콘과 같은 위치에 따로 띄우는 아이콘 뷰.
+// 전화 앱의 아이콘 자리(callTypeIconView)는 이미지가 있으면 행 높이가 76.33pt, 비어 있으면 78pt가 된다.
+// 그 자리는 늘 비우고 아이콘은 여기에 그려서 수신·발신·문자 행의 높이를 78pt로 똑같이 맞춘다.
+static UIImageView *ownIconView(UITableViewCell *cell) {
+	UIImageView *view = objc_getAssociatedObject(cell, kIconView);
+	if (view) return view;
 	UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? ((MPRecentsTableViewCell *)cell).titleLabel : nil;
 	if (![title isDescendantOfView:cell.contentView]) return nil;
 
-	UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline scale:UIImageSymbolScaleSmall];
-	CGSize size = [UIImage systemImageNamed:@"phone.arrow.up.right.fill" withConfiguration:config].size;
-	bubble = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"message.fill" withConfiguration:config]];
-	bubble.contentMode = UIViewContentModeScaleAspectFit;
-	bubble.tintColor = UIColor.tertiaryLabelColor;
-	bubble.translatesAutoresizingMaskIntoConstraints = NO;
-	[cell.contentView addSubview:bubble];
+	CGSize size = symbol(@"phone.arrow.up.right.fill").size;
+	view = [UIImageView new];
+	view.contentMode = UIViewContentModeScaleAspectFit;
+	view.tintColor = UIColor.tertiaryLabelColor;
+	view.translatesAutoresizingMaskIntoConstraints = NO;
+	[cell.contentView addSubview:view];
 	[NSLayoutConstraint activateConstraints:@[
-		[bubble.centerXAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12 + size.width / 2],
-		[bubble.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
-		[bubble.widthAnchor constraintEqualToConstant:size.width],
-		[bubble.heightAnchor constraintEqualToConstant:size.height],
+		[view.centerXAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12 + size.width / 2],
+		[view.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+		[view.widthAnchor constraintEqualToConstant:size.width],
+		[view.heightAnchor constraintEqualToConstant:size.height],
 	]];
-	objc_setAssociatedObject(cell, kBubble, bubble, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-	return bubble;
+	objc_setAssociatedObject(cell, kIconView, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return view;
 }
 
 static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
 static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
 	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
-	BOOL isMessage = entryForCall([self recentCallAtTableViewIndex:indexPath.row]) != nil;
-	if (isMessage) bubbleView(cell).hidden = NO;
-	else ((UIImageView *)objc_getAssociatedObject(cell, kBubble)).hidden = YES;
+	UIImageView *slot = [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
+	UIImageView *own = ownIconView(cell);
+	if (!slot || !own) return cell;
 
-	// 전화 앱은 셀을 재사용할 때 아이콘을 숨기기만 하고 이미지는 남겨서 행이 얇아진다. 숨긴 아이콘은 비운다.
-	UIImageView *icon = [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
-	if (isMessage) icon.hidden = YES;
-	if (icon.isHidden) icon.image = nil;
+	if (entryForCall([self recentCallAtTableViewIndex:indexPath.row])) own.image = symbol(@"message.fill");
+	else own.image = slot.isHidden ? nil : slot.image; // 숨긴 자리에는 재사용 전 이미지가 남아 있을 수 있다
+	slot.image = nil;
+	slot.hidden = YES;
 	return cell;
 }
 
