@@ -483,25 +483,22 @@ static const void *kIconView = &kIconView;
 // 발신 통화 아이콘과 같은 위치에 따로 띄우는 아이콘 뷰.
 // 전화 앱의 아이콘 자리(callTypeIconView)는 이미지가 있으면 행 높이가 76.33pt, 비어 있으면 78pt가 된다.
 // 그 자리는 늘 비우고 아이콘은 여기에 그려서 수신·발신·문자 행의 높이를 78pt로 똑같이 맞춘다.
+//
+// 제목 라벨 안에 고정 좌표로 넣는다. 제목에 오토레이아웃 제약을 걸면 셀의 자동 높이 계산이 깨진다(10000pt가 됨).
 static UIImageView *ownIconView(UITableViewCell *cell) {
-	UIImageView *view = objc_getAssociatedObject(cell, kIconView);
-	if (view) return view;
 	UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? ((MPRecentsTableViewCell *)cell).titleLabel : nil;
-	if (![title isDescendantOfView:cell.contentView]) return nil;
+	if (!title) return nil;
+	UIImageView *view = objc_getAssociatedObject(title, kIconView);
+	if (view) return view;
 
+	const CGFloat iconX = 12, titleX = 41.67; // 셀 안에서의 원래 아이콘과 제목의 왼쪽 위치
 	CGSize size = symbol(@"phone.arrow.up.right.fill").size;
-	view = [UIImageView new];
+	view = [[UIImageView alloc] initWithFrame:CGRectMake(iconX - titleX, (title.bounds.size.height - size.height) / 2, size.width, size.height)];
+	view.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 	view.contentMode = UIViewContentModeScaleAspectFit;
 	view.tintColor = UIColor.tertiaryLabelColor;
-	view.translatesAutoresizingMaskIntoConstraints = NO;
-	[cell.contentView addSubview:view];
-	[NSLayoutConstraint activateConstraints:@[
-		[view.centerXAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12 + size.width / 2],
-		[view.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
-		[view.widthAnchor constraintEqualToConstant:size.width],
-		[view.heightAnchor constraintEqualToConstant:size.height],
-	]];
-	objc_setAssociatedObject(cell, kIconView, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	[title addSubview:view];
+	objc_setAssociatedObject(title, kIconView, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return view;
 }
 
@@ -514,6 +511,9 @@ static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cm
 
 	if (entryForCall([self recentCallAtTableViewIndex:indexPath.row])) own.image = symbol(@"message.fill");
 	else own.image = slot.isHidden ? nil : slot.image; // 숨긴 자리에는 재사용 전 이미지가 남아 있을 수 있다
+
+	// 이미 숨겨진 자리의 이미지만 비우면 높이를 다시 재지 않으므로 한 번 켰다가 숨긴다
+	slot.hidden = NO;
 	slot.image = nil;
 	slot.hidden = YES;
 	return cell;
