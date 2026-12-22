@@ -496,6 +496,9 @@ static void replaceTabItem(MPRecentsTableViewController *vc, NSString *title) {
 // 제목이 차지하는 공간(화면 위쪽 바 시작부터 구분 버튼까지 52pt)을 30% 넓히려고 그 아래 줄을 늘리는 양.
 // 윗줄 높이 44pt는 iOS가 고정하므로 큰 제목 줄의 높이를 대신 늘린다. 훅을 걸지 못하면 0으로 남는다.
 #define TITLE_EXTRA 16
+// 상태 막대 글자와 제목 사이, 제목과 구분 버튼 사이가 같아 보이도록 제목을 내리는 양.
+// 더 내리면 상세 화면에서 돌아올 때 글자 아래가 잘린다.
+#define TITLE_DROP 2.9
 static CGFloat gTitleExtra;
 
 static CGFloat (*o_titleHeight)(id, SEL, CGSize, NSInteger);
@@ -548,14 +551,18 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
 	[bar setNeedsLayout]; // 늘린 높이를 다시 재게 한다
 
-	if (![item.titleView isKindOfClass:UILabel.class]) {
+	static UIView *titleBox;
+	if (!titleBox) {
 		UILabel *label = [UILabel new];
 		label.text = TITLE;
-		label.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
+		label.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold]; // 순정 큰 제목과 같은 크기
 		label.accessibilityTraits = UIAccessibilityTraitHeader;
 		[label sizeToFit];
-		item.titleView = label;
+		titleBox = [[UIView alloc] initWithFrame:label.bounds];
+		label.frame = CGRectOffset(label.bounds, 0, TITLE_DROP);
+		[titleBox addSubview:label];
 	}
+	if (item.titleView != titleBox) item.titleView = titleBox;
 	if (control.superview != row) {
 		row.clipsToBounds = YES;
 		row.userInteractionEnabled = YES;
