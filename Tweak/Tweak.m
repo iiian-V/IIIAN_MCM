@@ -19,7 +19,6 @@
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
 #define HIDDEN_BEFORE_KEY @"IIIAN_MCM.hiddenBefore"
 #define HIDDEN_SPAM_BEFORE_KEY @"IIIAN_MCM.hiddenSpamBefore"
-#define FILTER_KEY @"IIIAN_MCM.filter"
 #define MAX_HIDDEN_GUIDS 3000
 // 통화가 이만큼 있으면 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
 #define FULL_CALL_LIST 50
@@ -93,7 +92,9 @@ static NSArray<NSDictionary *> *gSpam;     // 위와 같고 정크만
 // 상단 구분 버튼의 순서와 같다
 typedef NS_ENUM(NSInteger, MCMFilter) { MCMFilterAll, MCMFilterCalls, MCMFilterMessages, MCMFilterMissed, MCMFilterSpam };
 static NSArray<NSString *> *filterTitles(void) { return @[@"전체", @"전화", @"문자", @"부재중 전화", @"스팸"]; }
-static MCMFilter gFilter; // 메인 스레드 전용
+static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 전체
+
+#define CALL_STATUS_MISSED 8
 
 static BOOL showsOnlyMessages(void) { return gFilter == MCMFilterMessages || gFilter == MCMFilterSpam; }
 static NSDictionary<NSString *, NSString *> *gNames; // 번호 → 표시 이름. 교체만 하고 고치지 않는다
@@ -262,7 +263,7 @@ static NSArray *rowsForFilter(NSArray *input) {
 		case MCMFilterSpam: return merge(@[], gSpam);
 		case MCMFilterMissed:
 			return [calls filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CHRecentCall *call, id _) {
-				return call.callStatus == 8;
+				return call.callStatus == CALL_STATUS_MISSED;
 			}]];
 	}
 }
@@ -516,7 +517,6 @@ static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISeg
 	if (index < 0 || index >= (NSInteger)filterTitles().count) return;
 	[self setEditing:NO animated:NO];
 	gFilter = index;
-	[NSUserDefaults.standardUserDefaults setInteger:index forKey:FILTER_KEY];
 	reloadList();
 	if ([self respondsToSelector:@selector(setNavigationItemsForEditing:animated:)]) [self setNavigationItemsForEditing:NO animated:NO];
 	UITableView *table = self.tableView;
@@ -613,7 +613,9 @@ static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cm
 	UIImageView *own = ownIconView(cell);
 	if (!slot || !own) return cell;
 
-	if (entryForCall([self recentCallAtTableViewIndex:indexPath.row])) own.image = symbol(@"message.fill");
+	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
+	if (entryForCall(call)) own.image = symbol(@"message.fill");
+	else if (call.callStatus == CALL_STATUS_MISSED) own.image = symbol(@"phone.arrow.down.left.fill"); // 순정에는 부재중 아이콘이 없다
 	else own.image = slot.isHidden ? nil : slot.image; // 숨긴 자리에는 재사용 전 이미지가 남아 있을 수 있다
 
 	// 이미 숨겨진 자리의 이미지만 비우면 높이를 다시 재지 않으므로 한 번 켰다가 숨긴다
@@ -807,8 +809,6 @@ __attribute__((constructor)) static void init(void) {
 	@autoreleasepool {
 		gLog = os_log_create("com.iiian.mcm", "tweak");
 		gEntries = [NSMutableDictionary new];
-		NSInteger filter = [NSUserDefaults.standardUserDefaults integerForKey:FILTER_KEY];
-		if (filter > 0 && filter < (NSInteger)filterTitles().count) gFilter = filter;
 
 		Class VC = NSClassFromString(@"MPRecentsTableViewController");
 		Class RC = NSClassFromString(@"PHRecentsController");
