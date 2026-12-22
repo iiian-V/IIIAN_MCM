@@ -556,6 +556,12 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 	moveTabsBelowTitle(vc, control, title);
 }
 
+static void scrollToTop(MPRecentsTableViewController *vc) {
+	UITableView *table = vc.tableView;
+	[table layoutIfNeeded];
+	[table setContentOffset:CGPointMake(0, -table.adjustedContentInset.top) animated:NO];
+}
+
 static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
 static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISegmentedControl *sender) {
 	if (sender != self.tableViewDisplayModeSegmentedControl) return o_segmentChanged(self, _cmd, sender);
@@ -565,9 +571,7 @@ static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISeg
 	gFilter = index;
 	reloadList();
 	if ([self respondsToSelector:@selector(setNavigationItemsForEditing:animated:)]) [self setNavigationItemsForEditing:NO animated:NO];
-	UITableView *table = self.tableView;
-	[table layoutIfNeeded];
-	[table setContentOffset:CGPointMake(0, -table.adjustedContentInset.top) animated:NO];
+	scrollToTop(self);
 }
 
 // 순정 "지우기"는 어디서 누르든 통화 기록 전체를 지운다. 지금 보고 있는 구분의 항목만 지우게 바꾼다.
@@ -614,6 +618,16 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 	if (bar && !bar.scrollEdgeAppearance) bar.scrollEdgeAppearance = bar.standardAppearance;
 	setUpHeader(self);
 	refreshMessages();
+}
+
+// 전화 앱은 마지막 스크롤 위치를 되살리는데 문자가 섞인 목록에서는 맞지 않는다. 새로 켰을 때는 맨 위에서 시작한다.
+static void (*o_viewDidAppear)(id, SEL, BOOL);
+static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
+	o_viewDidAppear(self, _cmd, animated);
+	static BOOL positioned;
+	if (positioned) return;
+	positioned = YES;
+	scrollToTop(self);
 }
 
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
@@ -914,6 +928,7 @@ __attribute__((constructor)) static void init(void) {
 
 		const Hook controllerHooks[] = {
 			HOOK("viewWillAppear:", viewWillAppear),
+			HOOK("viewDidAppear:", viewDidAppear),
 			HOOK("selectedSegmentDidChangeForSender:", segmentChanged),
 			HOOK("clearButtonAction:", clear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
