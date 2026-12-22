@@ -16,7 +16,11 @@
 @property (nonatomic, retain) NSDate *date;
 @property (nonatomic) unsigned callStatus;
 @property (nonatomic) BOOL read;
+@property (nonatomic) long long mediaType; // 2 = 영상
 @end
+
+#define CALL_STATUS_MISSED 8
+static inline BOOL MCMIsOutgoing(CHRecentCall *call) { return call.callStatus == 2 || call.callStatus == 16; } // 16 = 받지 않은 발신
 
 @interface PHRecentsItem : NSObject
 @property (nonatomic, copy) NSString *localizedTitle;

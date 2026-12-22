@@ -52,8 +52,7 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 	for (CHRecentCall *call in source) {
 		PHRecentsItem *item = [data itemForRecentCall:call];
 		NSString *number = withoutSuffix(call.callerId ?: @""), *pretty = prettyNumber(number);
-		unsigned status = call.callStatus;
-		NSString *kind = status == 8 ? @"부재중 전화" : status == 2 || status == 16 ? @"발신" : @"수신";
+		NSString *kind = call.callStatus == CALL_STATUS_MISSED ? @"부재중 전화" : MCMIsOutgoing(call) ? @"발신" : @"수신";
 		MCMParty *p = [MCMParty new];
 		p.title = item.localizedTitle.length ? item.localizedTitle : pretty.length ? pretty : @"발신자 정보 없음";
 		p.detail = pretty.length ? [NSString stringWithFormat:@"%@ · %@", kind, pretty] : kind;

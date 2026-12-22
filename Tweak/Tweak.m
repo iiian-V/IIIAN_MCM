@@ -47,7 +47,6 @@ static NSArray *gCalls;   // 메인 스레드 전용. 마지막으로 받은 전
 NSArray *MCMCurrentCalls(void) { return gCalls; }
 static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 전체
 
-#define CALL_STATUS_MISSED 8
 static NSDictionary<NSString *, NSString *> *gNames; // 번호 → 표시 이름. 교체만 하고 고치지 않는다
 static NSMutableDictionary<NSString *, MCMEntry *> *gEntries; // uniqueId → 항목. gEntries로 잠근다
 static BOOL gFetching;
@@ -571,9 +570,12 @@ static void h_clear(MPRecentsTableViewController *self, SEL _cmd, id sender) {
 	[self presentViewController:sheet animated:YES completion:nil];
 }
 
+static void installRowHooks(void);
+
 static void (*o_viewWillAppear)(id, SEL, BOOL);
 static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
 	gController = self;
+	installRowHooks();
 	o_viewWillAppear(self, _cmd, animated);
 	// 비어 있으면 iOS는 목록이 끝에 닿았다고 볼 때 하단 탭 배경을 투명하게 만든다
 	UITabBar *bar = self.tabBarController.tabBar;
@@ -586,6 +588,8 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 static void (*o_viewDidAppear)(id, SEL, BOOL);
 static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
 	o_viewDidAppear(self, _cmd, animated);
+	// NiceCaller는 이 훅보다 바깥에서 검색창을 준비하므로, 그 일이 끝난 다음에 다시 확인한다
+	dispatch_async(dispatch_get_main_queue(), ^{ MCMAttachPhoneSearch(self); });
 	static BOOL positioned;
 	if (positioned) return;
 	positioned = YES;
@@ -599,6 +603,7 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 static void (*o_viewWillLayout)(id, SEL);
 static void h_viewWillLayout(MPRecentsTableViewController *self, SEL _cmd) {
 	o_viewWillLayout(self, _cmd);
+	MCMAttachPhoneSearch(self);
 	// 상세 화면으로 넘어가는 중에는 건드리지 않는다
 	UINavigationController *nav = self.navigationController;
 	if (nav.topViewController != self || !self.view.window || ![self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
@@ -665,23 +670,26 @@ static UIImageView *ownIconView(UITableViewCell *cell) {
 	return view;
 }
 
-static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
-static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
-	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
+// 셀에 남은 상태가 아니라 통화 정보로 정한다. 셀은 재사용되고 여러 트윅이 함께 고치므로,
+// 전화 앱이 그려 둔 아이콘을 옮겨 오는 방식으로는 발신 아이콘이 가끔 사라진다.
+static UIImage *iconForCall(CHRecentCall *call) {
+	if (entryForCall(call)) return symbol(@"message.fill");
+	if (call.callStatus == CALL_STATUS_MISSED) return symbol(@"phone.arrow.down.left.fill"); // 순정에는 부재중 아이콘이 없다
+	if (!MCMIsOutgoing(call)) return nil;
+	UIImage *video = [call respondsToSelector:@selector(mediaType)] && call.mediaType == 2 ? symbol(@"video.arrow.up.right.fill") : nil;
+	return video ?: symbol(@"phone.arrow.up.right.fill");
+}
+
+static void applyIcon(UITableViewCell *cell, CHRecentCall *call) {
 	UIImageView *slot = [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
 	UIImageView *own = ownIconView(cell);
-	if (!slot || !own) return cell;
-
-	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
-	if (entryForCall(call)) own.image = symbol(@"message.fill");
-	else if (call.callStatus == CALL_STATUS_MISSED) own.image = symbol(@"phone.arrow.down.left.fill"); // 순정에는 부재중 아이콘이 없다
-	else own.image = slot.isHidden ? nil : slot.image; // 숨긴 자리에는 재사용 전 이미지가 남아 있을 수 있다
-
+	if (!slot || !own) return;
+	own.image = iconForCall(call);
+	own.hidden = NO;
 	// 이미 숨겨진 자리의 이미지만 비우면 높이를 다시 재지 않으므로 한 번 켰다가 숨긴다
 	slot.hidden = NO;
 	slot.image = nil;
 	slot.hidden = YES;
-	return cell;
 }
 
 static UILabel *visibleDateLabel(UITableViewCell *cell) {
@@ -705,11 +713,7 @@ static NSString *dateText(NSDate *date) {
 }
 
 // 날짜 칸은 "어제\n15:31\n9s"처럼 여러 줄이고 시간과 통화 시간은 다른 트윅이 붙인다. 첫 줄만 바꾼다.
-// 다른 트윅들이 셀을 다 만든 다음이어야 하므로 화면에 나오기 직전에 한다.
-static void (*o_willDisplay)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *);
-static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
-	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
-	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
+static void applyDate(UITableViewCell *cell, CHRecentCall *call) {
 	UILabel *label = visibleDateLabel(cell);
 	if (!call.date || !label.text.length) return;
 	NSMutableArray *lines = [[label.text componentsSeparatedByString:@"\n"] mutableCopy];
@@ -720,7 +724,28 @@ static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableV
 		if (lines.count > 2) [lines removeObjectsInRange:NSMakeRange(2, lines.count - 2)];
 		[lines addObject:[e.messages.firstObject[kMCMFromMe] boolValue] ? @"발신" : @"수신"];
 	}
-	label.text = [lines componentsJoinedByString:@"\n"];
+	NSString *text = [lines componentsJoinedByString:@"\n"];
+	if (![text isEqualToString:label.text]) label.text = text;
+}
+
+// 줄을 꾸미는 일은 두 번 한다. 여러 번 해도 결과가 같다.
+// - cellForRow: 다른 트윅까지 셀을 다 만든 다음(가장 바깥 훅)
+// - willDisplay: 화면에 나오기 직전. 그 사이에 다른 트윅이 고친 것을 바로잡는다
+static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
+static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
+	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
+	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
+	applyIcon(cell, call);
+	applyDate(cell, call);
+	return cell;
+}
+
+static void (*o_willDisplay)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *);
+static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
+	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
+	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
+	applyIcon(cell, call);
+	applyDate(cell, call);
 }
 
 static void (*o_didSelect)(id, SEL, UITableView *, NSIndexPath *);
@@ -865,6 +890,41 @@ static void requireMethods(Class cls, NSString *name, NSArray *selectors, NSMuta
 #define HOOK(sel, name) {sel, (void *)h_##name, (void *)&o_##name}
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
+static const Hook kItemHooks[] = {
+	HOOK("itemForRecentCall:", item),
+	HOOK("itemForRecentCall:presentationStyle:", itemStyle),
+	HOOK("itemForRecentCall:numberOfOccurences:", itemCount),
+};
+
+// 줄 하나를 다루는 훅은 목록이 처음 나타날 때 건다. 그때는 다른 트윅이 모두 올라와 있으므로, 트윅 이름순과
+// 상관없이 이 훅들이 가장 바깥이 된다. 그래서 문자 줄은 여기서 끝나고 NiceCaller, TRCallHistory, ConfirmToDo 등
+// 통화만 다루는 트윅에는 넘어가지 않는다. 통화 줄은 그대로 넘긴다.
+// 문자 줄은 이 다음에 부르는 refreshMessages()가 처음 만들기 때문에 그 전에는 막을 것이 없다.
+static void installRowHooks(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		const Hook dataHooks[] = {
+			HOOK("deleteRecentCalls:", deleteCalls),
+			HOOK("deleteAllRecentCalls", deleteAll),
+			HOOK("coalesceRecentCall:withRecentCall:", coalesce),
+			HOOK("performDialRequestForRecentCall:", dial),
+			HOOK("performJoinRequestForRecentCall:", join),
+		};
+		const Hook rowHooks[] = {
+			HOOK("tableView:cellForRowAtIndexPath:", cellForRow),
+			HOOK("tableView:didSelectRowAtIndexPath:", didSelect),
+			HOOK("tableView:accessoryButtonTappedForRowWithIndexPath:", accessory),
+			HOOK("showRecentCallDetailsViewControllerForRecentCall:animated:", showDetails),
+			HOOK("tableView:editActionsForRowAtIndexPath:", editActions),
+			HOOK("reportSwipeActionForCall:", reportAction),
+			HOOK("showReportingExtensionForCall:", showReporting),
+		};
+		Class VC = NSClassFromString(@"MPRecentsTableViewController"), RC = NSClassFromString(@"PHRecentsController");
+		int n = installHooks(RC, kItemHooks, COUNT(kItemHooks)) + installHooks(RC, dataHooks, COUNT(dataHooks)) + installHooks(VC, rowHooks, COUNT(rowHooks));
+		os_log(gLog, "installed %d row hooks", n);
+	});
+}
+
 __attribute__((constructor)) static void init(void) {
 	@autoreleasepool {
 		if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) return MCMInstallMessagesSearch();
@@ -891,14 +951,9 @@ __attribute__((constructor)) static void init(void) {
 			@"setDate:", @"setCallStatus:",
 		], missing);
 
-		const Hook itemHooks[] = {
-			HOOK("itemForRecentCall:", item),
-			HOOK("itemForRecentCall:presentationStyle:", itemStyle),
-			HOOK("itemForRecentCall:numberOfOccurences:", itemCount),
-		};
 		if (!missing.count) {
 			BOOL any = NO;
-			for (size_t i = 0; i < COUNT(itemHooks); i++) any |= class_getInstanceMethod(RC, sel_registerName(itemHooks[i].selector)) != NULL;
+			for (size_t i = 0; i < COUNT(kItemHooks); i++) any |= class_getInstanceMethod(RC, sel_registerName(kItemHooks[i].selector)) != NULL;
 			if (!any) [missing addObject:@"PHRecentsController itemForRecentCall:"];
 		}
 
@@ -919,28 +974,12 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("clearButtonAction:", clear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
 			HOOK("recentsController:didChangeCalls:", didChangeCalls),
-			HOOK("tableView:cellForRowAtIndexPath:", cellForRow),
-			HOOK("tableView:didSelectRowAtIndexPath:", didSelect),
-			HOOK("tableView:accessoryButtonTappedForRowWithIndexPath:", accessory),
-			HOOK("showRecentCallDetailsViewControllerForRecentCall:animated:", showDetails),
-			HOOK("tableView:editActionsForRowAtIndexPath:", editActions),
-			HOOK("reportSwipeActionForCall:", reportAction),
-			HOOK("showReportingExtensionForCall:", showReporting),
-		};
-		const Hook dataHooks[] = {
-			HOOK("deleteRecentCalls:", deleteCalls),
-			HOOK("deleteAllRecentCalls", deleteAll),
-			HOOK("coalesceRecentCall:withRecentCall:", coalesce),
-			HOOK("performDialRequestForRecentCall:", dial),
-			HOOK("performJoinRequestForRecentCall:", join),
 		};
 		Class titleLayout = NSClassFromString(@"_UINavigationBarLargeTitleViewLayout");
 		const Hook titleHooks[] = {HOOK("_textHeightForSize:titleType:", titleHeight)};
 		if (titleLayout && installHooks(titleLayout, titleHooks, COUNT(titleHooks))) gTitleExtra = TITLE_EXTRA;
 
-		int n = installHooks(RC, itemHooks, COUNT(itemHooks));
-		n += installHooks(RC, dataHooks, COUNT(dataHooks));
-		n += installHooks(VC, controllerHooks, COUNT(controllerHooks));
+		int n = installHooks(VC, controllerHooks, COUNT(controllerHooks));
 
 		// iOS 16의 전화 앱에는 없는 메서드라 보통은 새로 추가된다
 		SEL willDisplay = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
