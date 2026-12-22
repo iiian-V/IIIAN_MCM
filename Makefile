@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 # 전화 앱과 메시지 앱에 주입되는 트윅
 TWEAK_NAME = IIIAN_MCM
 IIIAN_MCM_ARCHS = arm64e
-IIIAN_MCM_FILES = Tweak/Tweak.m Tweak/MessagesSearch.m
+IIIAN_MCM_FILES = Tweak/Tweak.m Tweak/PhoneSearch.m Tweak/MessagesSearch.m Tweak/MCMSearchIndex.m Tweak/MCMSearchView.m Shared/MCMRawIndex.m
 IIIAN_MCM_FRAMEWORKS = UIKit Foundation Contacts
 IIIAN_MCM_LIBRARIES = sqlite3
 IIIAN_MCM_CFLAGS = -fobjc-arc -IShared
@@ -14,7 +14,7 @@ IIIAN_MCM_CFLAGS = -fobjc-arc -IShared
 # sms.db를 읽기 전용으로 읽어 전화 앱에만 넘기는 데몬
 TOOL_NAME = iiian-mcm-reader
 iiian-mcm-reader_ARCHS = arm64
-iiian-mcm-reader_FILES = Reader/main.m
+iiian-mcm-reader_FILES = Reader/main.m Shared/MCMRawIndex.m
 iiian-mcm-reader_FRAMEWORKS = Foundation
 iiian-mcm-reader_LIBRARIES = sqlite3
 iiian-mcm-reader_CFLAGS = -fobjc-arc -IShared

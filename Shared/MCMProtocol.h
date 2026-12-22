@@ -22,4 +22,10 @@
 // 성공: binary plist(일반 문자 최신순, 이어서 정크 최신순), error=nil / 실패: data=nil, error=이유
 - (void)fetchRecentMessagesWithLimit:(NSInteger)limit
                                reply:(void (^)(NSData *data, NSString *error))reply;
+
+// 검색용 전체 자료(MCMRawIndex). lastRow와 count가 지금 DB와 같으면 모두 nil로 답한다.
+- (void)fetchSearchIndexIfChangedFrom:(int64_t)lastRow
+                                count:(int64_t)count
+                                reply:(void (^)(NSData *header, NSData *rows, NSData *text, NSString *error))reply;
+- (void)fetchGuidForMessage:(int64_t)rowid reply:(void (^)(NSString *guid))reply;
 @end

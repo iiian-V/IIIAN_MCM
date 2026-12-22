@@ -1,0 +1,56 @@
+// 전화 앱의 비공개 클래스와, 전화 앱 쪽 파일들이 함께 쓰는 함수
+#pragma once
+#import <UIKit/UIKit.h>
+#import "MCMProtocol.h"
+
+@interface CHHandle : NSObject
++ (instancetype)normalizedPhoneNumberHandleForValue:(NSString *)value isoCountryCode:(NSString *)code;
+- (instancetype)initWithType:(long long)type value:(NSString *)value;
+@end
+
+@interface CHRecentCall : NSObject
+@property (nonatomic, copy) NSString *uniqueId;
+@property (nonatomic, copy) NSString *callerId;
+@property (nonatomic, copy) NSString *serviceProvider;
+@property (nonatomic, copy) NSSet *remoteParticipantHandles;
+@property (nonatomic, retain) NSDate *date;
+@property (nonatomic) unsigned callStatus;
+@property (nonatomic) BOOL read;
+@end
+
+@interface PHRecentsItem : NSObject
+@property (nonatomic, copy) NSString *localizedTitle;
+@property (nonatomic, copy) NSString *localizedSubtitle;
+@property (nonatomic, copy) NSString *localizedCount;
+@property (nonatomic, copy) NSString *localizedValidHandlesTitle;
+@property (nonatomic, retain) NSDate *date;
+@end
+
+@interface PHRecentsController : NSObject
+@property (copy) NSArray *recentCalls;
+- (void)deleteRecentCalls:(NSArray *)calls;
+- (void)deleteAllRecentCalls;
+@end
+
+@interface MPRecentsTableViewController : UIViewController
+@property (readonly) PHRecentsController *recentsController;
+@property (retain) NSMutableArray *recentCalls;
+@property (readonly) UITableView *tableView;
+@property BOOL dataSourceNeedsReload;
+@property (readonly) UISegmentedControl *tableViewDisplayModeSegmentedControl;
+- (void)setContentUnavailableViewTitle:(NSString *)title;
+- (void)setNavigationItemsForEditing:(BOOL)editing animated:(BOOL)animated;
+- (CHRecentCall *)recentCallAtTableViewIndex:(long long)index;
+- (void)reloadDataSourceForCalls:(NSArray *)calls;
+@end
+
+@interface MPRecentsTableViewCell : UITableViewCell
+@property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
+@property (readonly) UILabel *titleLabel;
+@property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
+@property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
+@end
+
+BOOL MCMIsMessageRow(id call);                // 목록에 끼워 넣은 문자 줄인지 (Tweak.m)
+NSXPCConnection *MCMReaderConnection(void);   // 데몬 연결. 다 쓰면 invalidate한다 (Tweak.m)
+void MCMAttachPhoneSearch(MPRecentsTableViewController *vc); // 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다 (PhoneSearch.m)

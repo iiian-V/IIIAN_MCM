@@ -13,7 +13,7 @@
 #import <substrate.h>
 #import "MCMMerge.h"
 #import "MCMNumbers.h"
-#import "MCMProtocol.h"
+#import "PhoneApp.h"
 
 #define TITLE @"History"
 #define SIDE_MARGIN 8 // 구분 버튼과 검색창의 좌우 여백
@@ -25,56 +25,6 @@
 #define MAX_HIDDEN_GUIDS 3000
 // 통화가 이만큼 있으면 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
 #define FULL_CALL_LIST 50
-
-#pragma mark - 비공개 클래스
-
-@interface CHHandle : NSObject
-+ (instancetype)normalizedPhoneNumberHandleForValue:(NSString *)value isoCountryCode:(NSString *)code;
-- (instancetype)initWithType:(long long)type value:(NSString *)value;
-@end
-
-@interface CHRecentCall : NSObject
-@property (nonatomic, copy) NSString *uniqueId;
-@property (nonatomic, copy) NSString *callerId;
-@property (nonatomic, copy) NSString *serviceProvider;
-@property (nonatomic, copy) NSSet *remoteParticipantHandles;
-@property (nonatomic, retain) NSDate *date;
-@property (nonatomic) unsigned callStatus;
-@property (nonatomic) BOOL read;
-@end
-
-@interface PHRecentsItem : NSObject
-@property (nonatomic, copy) NSString *localizedTitle;
-@property (nonatomic, copy) NSString *localizedSubtitle;
-@property (nonatomic, copy) NSString *localizedCount;
-@property (nonatomic, copy) NSString *localizedValidHandlesTitle;
-@property (nonatomic, retain) NSDate *date;
-@end
-
-@interface PHRecentsController : NSObject
-@property (copy) NSArray *recentCalls;
-- (void)deleteRecentCalls:(NSArray *)calls;
-- (void)deleteAllRecentCalls;
-@end
-
-@interface MPRecentsTableViewController : UIViewController
-@property (readonly) PHRecentsController *recentsController;
-@property (retain) NSMutableArray *recentCalls;
-@property (readonly) UITableView *tableView;
-@property BOOL dataSourceNeedsReload;
-@property (readonly) UISegmentedControl *tableViewDisplayModeSegmentedControl;
-- (void)setContentUnavailableViewTitle:(NSString *)title;
-- (void)setNavigationItemsForEditing:(BOOL)editing animated:(BOOL)animated;
-- (CHRecentCall *)recentCallAtTableViewIndex:(long long)index;
-- (void)reloadDataSourceForCalls:(NSArray *)calls;
-@end
-
-@interface MPRecentsTableViewCell : UITableViewCell
-@property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
-@property (readonly) UILabel *titleLabel;
-@property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
-@property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
-@end
 
 #pragma mark - 문자 항목
 
@@ -119,6 +69,8 @@ static NSString *numberLine(NSString *handle) {
 	if ([handle hasPrefix:@"+82"]) return [@"+82 " stringByAppendingString:[handle substringFromIndex:3]];
 	return handle;
 }
+
+BOOL MCMIsMessageRow(id call) { return entryForCall(call) != nil; }
 
 static NSString *displayName(NSString *handle) {
 	NSString *name;
@@ -415,17 +367,21 @@ static void applyMessages(NSArray *messages, NSDictionary *names) {
 	reloadList();
 }
 
-// 메인 스레드에서 부른다. 바뀐 것이 없으면 화면을 건드리지 않는다.
-static void refreshMessages(void) {
-	if (gFetching) return;
-	gFetching = YES;
-
+NSXPCConnection *MCMReaderConnection(void) {
 	SEL init = NSSelectorFromString(@"initWithMachServiceName:options:");
 	NSXPCConnection *connection = ((NSXPCConnection * (*)(id, SEL, NSString *, NSUInteger)) objc_msgSend)(
 		[NSXPCConnection alloc], init, MCM_SERVICE_NAME, 0);
 	connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(MCMReaderProtocol)];
 	[connection resume];
+	return connection;
+}
 
+// 메인 스레드에서 부른다. 바뀐 것이 없으면 화면을 건드리지 않는다.
+static void refreshMessages(void) {
+	if (gFetching) return;
+	gFetching = YES;
+
+	NSXPCConnection *connection = MCMReaderConnection();
 	void (^finish)(NSArray *, NSDictionary *, NSString *) = ^(NSArray *messages, NSDictionary *names, NSString *error) {
 		dispatch_async(dispatch_get_main_queue(), ^{
 			gFetching = NO;
@@ -559,6 +515,7 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 	control.selectedSegmentIndex = gFilter;
 	moveTabsBelowTitle(vc);
 	widenSearchBar(vc);
+	MCMAttachPhoneSearch(vc);
 }
 
 static void scrollToTop(MPRecentsTableViewController *vc) {
@@ -634,6 +591,7 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 	positioned = YES;
 	moveTabsBelowTitle(self);
 	widenSearchBar(self);
+	MCMAttachPhoneSearch(self);
 	[self.navigationController.view layoutIfNeeded];
 	scrollToTop(self);
 }

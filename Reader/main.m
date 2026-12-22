@@ -9,6 +9,7 @@
 #import "MCMBody.h"
 #import "MCMProtocol.h"
 #import "MCMQuery.h"
+#import "MCMRawIndex.h"
 
 #define SMS_DB_PATH "/var/mobile/Library/SMS/sms.db"
 #define PHONE_APP_PATH "/Applications/MobilePhone.app/MobilePhone"
@@ -143,6 +144,22 @@ static NSArray *readMessages(NSInteger limit, NSString **error) {
 	if (error) os_log_error(gLog, "%{public}@", error);
 	else os_log(gLog, "returned %lu messages", (unsigned long)messages.count);
 	reply(data, error);
+}
+
+- (void)fetchSearchIndexIfChangedFrom:(int64_t)lastRow
+                                count:(int64_t)count
+                                reply:(void (^)(NSData *, NSData *, NSData *, NSString *))reply {
+	touchIdleTimer();
+	BOOL unchanged = NO;
+	NSString *error = nil;
+	MCMRawIndex *index = [MCMRawIndex readIfChangedFrom:lastRow count:count unchanged:&unchanged error:&error];
+	if (error) os_log_error(gLog, "%{public}@", error);
+	reply([index header], index.rows, index.text, error);
+}
+
+- (void)fetchGuidForMessage:(int64_t)rowid reply:(void (^)(NSString *))reply {
+	touchIdleTimer();
+	reply([MCMRawIndex guidForMessage:rowid]);
 }
 
 @end

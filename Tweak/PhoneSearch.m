@@ -1,0 +1,136 @@
+// 전화 앱 검색창(NiceCaller가 붙인 것)에서 통화와 문자를 함께 찾는다. 결과 화면은 메시지 앱과 같다.
+//
+// NiceCaller의 검색은 걸러 낸 통화를 목록에 다시 넣는 방식이라 문자가 섞인 목록과 맞지 않는다.
+// 검색어를 받는 곳(searchResultsUpdater)을 여기로 바꾸고 목록 자체는 건드리지 않는다.
+#import "MCMNumbers.h"
+#import "MCMSearchView.h"
+#import "PhoneApp.h"
+
+@interface MPRecentsTableViewController (MCMSearch) <UITableViewDelegate>
+- (void)showRecentCallDetailsViewControllerForRecentCall:(id)call animated:(BOOL)animated;
+@end
+
+@interface PHRecentsController (MCMSearch)
+- (PHRecentsItem *)itemForRecentCall:(id)call;
+- (void)performDialRequestForRecentCall:(id)call;
+@end
+
+static MCMRawIndex *loadFromDaemon(int64_t lastRow, int64_t count, BOOL *unchanged, NSString **error) {
+	__block MCMRawIndex *index;
+	__block NSString *failure = @"데몬 응답 없음";
+	__block BOOL same = NO;
+	NSXPCConnection *connection = MCMReaderConnection();
+	id<MCMReaderProtocol> reader = [connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *e) {
+		failure = [NSString stringWithFormat:@"데몬 연결 실패 (%@ %ld)", e.domain, (long)e.code];
+	}];
+	[reader fetchSearchIndexIfChangedFrom:lastRow count:count reply:^(NSData *header, NSData *rows, NSData *text, NSString *message) {
+		same = !header && !message;
+		index = header ? [MCMRawIndex indexWithHeader:header rows:rows text:text] : nil;
+		failure = index || same ? nil : message ?: @"응답 형식 오류";
+	}];
+	[connection invalidate];
+	*unchanged = same;
+	*error = failure;
+	return index;
+}
+
+static void openMessage(int64_t rowid) {
+	NSXPCConnection *connection = MCMReaderConnection();
+	[[connection remoteObjectProxyWithErrorHandler:^(NSError *e) { [connection invalidate]; }] fetchGuidForMessage:rowid reply:^(NSString *guid) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[connection invalidate];
+			NSString *escaped = [guid stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLHostAllowedCharacterSet];
+			NSURL *url = escaped ? [NSURL URLWithString:[@"sms://open?message-guid=" stringByAppendingString:escaped]] : nil;
+			if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+		});
+	}];
+}
+
+@interface MCMPhoneSearch : NSObject <UISearchResultsUpdating>
+@property (nonatomic, weak) MPRecentsTableViewController *owner;
+@property (nonatomic, strong) MCMSearchView *view;
+@property (nonatomic, copy) NSArray<MCMParty *> *calls; // 검색을 시작할 때 만든다
+@end
+
+@implementation MCMPhoneSearch
+
+- (NSArray<MCMParty *> *)currentCalls {
+	PHRecentsController *data = self.owner.recentsController;
+	NSMutableArray *calls = [NSMutableArray array];
+	for (CHRecentCall *call in data.recentCalls) {
+		if (MCMIsMessageRow(call)) continue;
+		PHRecentsItem *item = [data itemForRecentCall:call];
+		NSString *number = withoutSuffix(call.callerId ?: @""), *pretty = prettyNumber(number);
+		unsigned status = call.callStatus;
+		NSString *kind = status == 8 ? @"부재중 전화" : status == 2 || status == 16 ? @"발신" : @"수신";
+		MCMParty *p = [MCMParty new];
+		p.title = item.localizedTitle.length ? item.localizedTitle : pretty.length ? pretty : @"발신자 정보 없음";
+		p.detail = pretty.length ? [NSString stringWithFormat:@"%@ · %@", kind, pretty] : kind;
+		p.key = MCMPartyKey(@[p.title, number, domesticNumber(number), pretty]);
+		p.object = call;
+		p.lastDate = call.date.timeIntervalSinceReferenceDate;
+		[calls addObject:p];
+	}
+	return calls;
+}
+
+- (void)dial:(CHRecentCall *)call {
+	MPRecentsTableViewController *vc = self.owner;
+	// 목록의 줄을 누른 것과 똑같이 처리해서 다른 트윅의 발신 확인 등이 그대로 동작하게 한다
+	NSUInteger row = [vc.recentCalls indexOfObject:call];
+	if (row != NSNotFound) return [vc tableView:vc.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
+	// 문자나 스팸 탭에서 검색한 경우에는 목록에 그 통화가 없다
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:[vc.recentsController itemForRecentCall:call].localizedTitle
+	                                                               message:@"전화를 걸까요?" preferredStyle:UIAlertControllerStyleAlert];
+	[alert addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
+	[alert addAction:[UIAlertAction actionWithTitle:@"전화 걸기" style:UIAlertActionStyleDefault handler:^(id _) {
+		[vc.recentsController performDialRequestForRecentCall:call];
+	}]];
+	[vc.presentedViewController ?: vc presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)controller {
+	MPRecentsTableViewController *vc = self.owner;
+	NSString *query = [controller.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	if (!controller.isActive || !query.length) {
+		MCMSearchCancel();
+		self.view.hidden = YES;
+		[self.view clear];
+		self.calls = nil;
+		if (controller.isActive) MCMSearchRefresh(NO); // 검색창을 연 순간. 치기 시작할 때쯤 준비된다
+		return;
+	}
+	if (!self.view) {
+		self.view = [[MCMSearchView alloc] initWithFrame:vc.view.bounds];
+		__weak MCMPhoneSearch *weakSelf = self;
+		self.view.openMessage = ^(NSString *chat, int64_t rowid) { openMessage(rowid); };
+		self.view.openCall = ^(id call) { [weakSelf dial:call]; };
+		self.view.showCall = ^(id call) { [weakSelf.owner showRecentCallDetailsViewControllerForRecentCall:call animated:YES]; };
+	}
+	if (self.view.superview != vc.view) {
+		self.view.frame = vc.view.bounds;
+		[vc.view addSubview:self.view];
+	}
+	[vc.view bringSubviewToFront:self.view];
+	self.view.hidden = NO;
+	[self.view showWaiting];
+	if (!self.calls) self.calls = [self currentCalls];
+	MCMSearchView *view = self.view;
+	MCMSearchRun(query, self.calls, ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
+}
+
+@end
+
+void MCMAttachPhoneSearch(MPRecentsTableViewController *vc) {
+	static MCMPhoneSearch *search;
+	UISearchController *controller = vc.navigationItem.searchController;
+	if (!controller) return;
+	if (!search) {
+		search = [MCMPhoneSearch new];
+		MCMSearchSetUp(^MCMRawIndex *(int64_t lastRow, int64_t count, BOOL *unchanged, NSString **error) {
+			return loadFromDaemon(lastRow, count, unchanged, error);
+		});
+	}
+	search.owner = vc;
+	if (controller.searchResultsUpdater != search) controller.searchResultsUpdater = search;
+}
