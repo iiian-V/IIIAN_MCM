@@ -7,8 +7,10 @@ on:
 
 jobs:
   build:
-    # IIIAN_NoBIP와 같은 러너. arm64e는 Apple clang으로 빌드해야 iOS 14 이후 ABI가 된다.
-    runs-on: macos-15-intel
+    # arm64e는 Apple clang으로 빌드해야 iOS 14 이후 ABI가 된다.
+    # Intel 러너는 Homebrew가 완성 패키지(bottle)를 더는 주지 않아 openssl까지 소스로 빌드하느라 멈춘다(2026-12-22).
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,11 +23,16 @@ jobs:
           python3 tests/test_query.py
 
       - name: Install prerequisites (ldid, dpkg)
-        run: brew install ldid dpkg xz
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        # 완성 패키지가 없으면 소스 빌드로 넘어가지 말고 바로 실패한다
+        run: brew install --force-bottle ldid dpkg
 
       - name: Clone Theos (RootHide fork)
         run: |
-          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/roothide/theos.git "$HOME/theos"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
       - name: Install iOS 16.5 SDK (sparse)
