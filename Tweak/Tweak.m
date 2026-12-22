@@ -61,6 +61,7 @@
 
 @interface MPRecentsTableViewCell : UITableViewCell
 @property (readonly) UIImageView *callTypeIconView; // 발신 통화 아이콘이 나오는 왼쪽 자리
+@property (readonly) UILabel *titleLabel;
 @property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
 @property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
 @end
@@ -472,53 +473,44 @@ static void h_didChangeCalls(MPRecentsTableViewController *self, SEL _cmd, id co
 	}
 }
 
-static UIImage *messageIcon(void) {
-	static UIImage *icon;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		// 셀 높이는 이 자리 이미지의 크기와 정렬 값에 따라 달라진다. 말풍선을 그대로 넣으면 통화 행과
-		// 높이가 어긋나므로, 발신 통화 아이콘과 같은 틀 안에 그려서 배치를 똑같게 만든다.
-		UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline scale:UIImageSymbolScaleSmall];
-		UIImage *call = [UIImage systemImageNamed:@"phone.arrow.up.right.fill" withConfiguration:config];
-		UIImage *bubble = [UIImage systemImageNamed:@"message.fill" withConfiguration:config];
-		CGSize box = call.size;
-		CGFloat scale = MIN(box.width / bubble.size.width, box.height / bubble.size.height);
-		CGSize size = CGSizeMake(bubble.size.width * scale, bubble.size.height * scale);
-		CGRect rect = CGRectMake((box.width - size.width) / 2, (box.height - size.height) / 2, size.width, size.height);
-		icon = [[[UIGraphicsImageRenderer alloc] initWithSize:box] imageWithActions:^(UIGraphicsImageRendererContext *_) { [bubble drawInRect:rect]; }];
-		icon = [[icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] imageWithAlignmentRectInsets:call.alignmentRectInsets];
-		icon = [icon imageWithBaselineOffsetFromBottom:call.baselineOffsetFromBottom];
-	});
-	return icon;
-}
+static const void *kBubble = &kBubble;
 
-static const void *kCallIcon = &kCallIcon;
+// 말풍선은 발신 통화 아이콘(callTypeIconView)과 같은 위치에 따로 띄운다. 그 뷰에 직접 넣으면
+// 셀 높이가 줄어든다: 이미지가 비어 있을 때 78pt, 들어 있을 때 76.33pt.
+static UIImageView *bubbleView(UITableViewCell *cell) {
+	UIImageView *bubble = objc_getAssociatedObject(cell, kBubble);
+	if (bubble) return bubble;
+	UILabel *title = [cell respondsToSelector:@selector(titleLabel)] ? ((MPRecentsTableViewCell *)cell).titleLabel : nil;
+	if (![title isDescendantOfView:cell.contentView]) return nil;
 
-static UIImageView *iconView(UITableViewCell *cell) {
-	return [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
-}
-
-// 전화 앱은 셀을 재사용할 때 아이콘 이미지를 남겨 두고 숨기기만 한다.
-// 되돌려 놓지 않으면 다음에 이 셀을 쓰는 발신 통화에 말풍선이 나온다.
-static void restoreCallIcon(UITableViewCell *cell) {
-	UIImageView *view = iconView(cell);
-	if (view && view.image == messageIcon()) view.image = objc_getAssociatedObject(view, kCallIcon);
+	UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline scale:UIImageSymbolScaleSmall];
+	CGSize size = [UIImage systemImageNamed:@"phone.arrow.up.right.fill" withConfiguration:config].size;
+	bubble = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"message.fill" withConfiguration:config]];
+	bubble.contentMode = UIViewContentModeScaleAspectFit;
+	bubble.tintColor = UIColor.tertiaryLabelColor;
+	bubble.translatesAutoresizingMaskIntoConstraints = NO;
+	[cell.contentView addSubview:bubble];
+	[NSLayoutConstraint activateConstraints:@[
+		[bubble.centerXAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12 + size.width / 2],
+		[bubble.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+		[bubble.widthAnchor constraintEqualToConstant:size.width],
+		[bubble.heightAnchor constraintEqualToConstant:size.height],
+	]];
+	objc_setAssociatedObject(cell, kBubble, bubble, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return bubble;
 }
 
 static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
 static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
 	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
-	if (!entryForCall([self recentCallAtTableViewIndex:indexPath.row])) {
-		restoreCallIcon(cell);
-		return cell;
-	}
-	UIImageView *view = iconView(cell);
-	if (!view) return cell;
-	if (view.image != messageIcon()) {
-		objc_setAssociatedObject(view, kCallIcon, view.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		view.image = messageIcon();
-	}
-	view.hidden = NO;
+	BOOL isMessage = entryForCall([self recentCallAtTableViewIndex:indexPath.row]) != nil;
+	if (isMessage) bubbleView(cell).hidden = NO;
+	else ((UIImageView *)objc_getAssociatedObject(cell, kBubble)).hidden = YES;
+
+	// 전화 앱은 셀을 재사용할 때 아이콘을 숨기기만 하고 이미지는 남겨서 행이 얇아진다. 숨긴 아이콘은 비운다.
+	UIImageView *icon = [cell respondsToSelector:@selector(callTypeIconView)] ? ((MPRecentsTableViewCell *)cell).callTypeIconView : nil;
+	if (isMessage) icon.hidden = YES;
+	if (icon.isHidden) icon.image = nil;
 	return cell;
 }
 
@@ -559,12 +551,6 @@ static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableV
 		[lines addObject:[e.messages.firstObject[kMCMFromMe] boolValue] ? @"발신" : @"수신"];
 	}
 	label.text = [lines componentsJoinedByString:@"\n"];
-}
-
-static void (*o_prepareForReuse)(id, SEL);
-static void h_prepareForReuse(UITableViewCell *self, SEL _cmd) {
-	restoreCallIcon(self);
-	o_prepareForReuse(self, _cmd);
 }
 
 static void (*o_didSelect)(id, SEL, UITableView *, NSIndexPath *);
@@ -772,9 +758,7 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("performDialRequestForRecentCall:", dial),
 			HOOK("performJoinRequestForRecentCall:", join),
 		};
-		const Hook cellHooks[] = {HOOK("prepareForReuse", prepareForReuse)};
-		int n = installHooks(NSClassFromString(@"MPRecentsTableViewCell"), cellHooks, COUNT(cellHooks));
-		n += installHooks(RC, itemHooks, COUNT(itemHooks));
+		int n = installHooks(RC, itemHooks, COUNT(itemHooks));
 		n += installHooks(RC, dataHooks, COUNT(dataHooks));
 		n += installHooks(VC, controllerHooks, COUNT(controllerHooks));
 
