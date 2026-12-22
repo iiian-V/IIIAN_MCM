@@ -179,7 +179,7 @@ static id makeItem(MCMEntry *e) {
 	item.localizedTitle = entryTitle(e);
 	// iOS 16의 셀은 제목을 이 속성에서 읽는다
 	if ([item respondsToSelector:@selector(setLocalizedValidHandlesTitle:)]) item.localizedValidHandlesTitle = item.localizedTitle;
-	item.localizedSubtitle = [NSString stringWithFormat:@"%@: %@", [m[kMCMFromMe] boolValue] ? @"보낸 문자" : @"받은 문자", body];
+	item.localizedSubtitle = body; // 수신·발신은 날짜 칸에 나온다 (h_willDisplay)
 	if (e.messages.count > 1)
 		item.localizedCount = [NSString stringWithFormat:@"(%lu)", (unsigned long)e.messages.count];
 	item.date = m[kMCMDate];
@@ -447,6 +447,9 @@ static void (*o_viewWillAppear)(id, SEL, BOOL);
 static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
 	gController = self;
 	o_viewWillAppear(self, _cmd, animated);
+	// 비어 있으면 iOS는 목록이 끝에 닿았다고 볼 때 하단 탭 배경을 투명하게 만든다
+	UITabBar *bar = self.tabBarController.tabBar;
+	if (bar && !bar.scrollEdgeAppearance) bar.scrollEdgeAppearance = bar.standardAppearance;
 	refreshMessages();
 }
 
@@ -535,11 +538,17 @@ static NSString *dateText(NSDate *date) {
 static void (*o_willDisplay)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *);
 static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
 	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
-	NSDate *date = [self recentCallAtTableViewIndex:indexPath.row].date;
+	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
 	UILabel *label = visibleDateLabel(cell);
-	if (!date || !label.text.length) return;
+	if (!call.date || !label.text.length) return;
 	NSMutableArray *lines = [[label.text componentsSeparatedByString:@"\n"] mutableCopy];
-	lines[0] = dateText(date);
+	lines[0] = dateText(call.date);
+	MCMEntry *e = entryForCall(call);
+	if (e) {
+		// 문자에는 통화 시간("0s")이 의미가 없으므로 그 자리에 수신·발신을 쓴다
+		if (lines.count > 2) [lines removeObjectsInRange:NSMakeRange(2, lines.count - 2)];
+		[lines addObject:[e.messages.firstObject[kMCMFromMe] boolValue] ? @"발신" : @"수신"];
+	}
 	label.text = [lines componentsJoinedByString:@"\n"];
 }
 

@@ -12,11 +12,12 @@ db.executescript('''
 CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, date INTEGER,
   is_from_me INTEGER, cache_has_attachments INTEGER, handle_id INTEGER, item_type INTEGER, associated_message_type INTEGER);
 CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
-CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, style INTEGER, display_name TEXT);
+CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, style INTEGER, display_name TEXT, is_filtered INTEGER);
 CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
 CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
-INSERT INTO handle VALUES (1,'+821011112222'),(2,'+821033334444'),(3,'15881588');
-INSERT INTO chat VALUES (1,'+821011112222',45,''),(2,'chat99',43,'가족'),(3,'15881588',45,NULL);
+INSERT INTO handle VALUES (1,'+821011112222'),(2,'+821033334444'),(3,'15881588'),(4,'15990000(filtered)');
+INSERT INTO chat VALUES (1,'+821011112222',45,'',0),(2,'chat99',43,'가족',NULL),(3,'15881588',45,NULL,1),
+  (4,'15990000(filtered)',45,NULL,2);
 INSERT INTO chat_handle_join VALUES (1,1),(2,1),(2,2),(3,3);
 ''')
 rows = [
@@ -28,7 +29,8 @@ rows = [
     ('rename', None, None, 500, 0, 0, 1, 2, 0, 2),
     ('tapback', '좋아요', None, 600, 0, 0, 1, 0, 2001, 1),
     ('deleted', '삭제됨', None, 700, 0, 0, 1, 0, 0, None),
-    ('short', '[Web발신]', None, 800, 0, 0, 3, 0, 0, 3),
+    ('short', '[Web발신]', None, 800, 0, 0, 3, 0, 0, 3),   # 알 수 없는 발신자: 보인다
+    ('junk', '광고', None, 900, 0, 0, 4, 0, 0, 4),          # 정크: 안 보인다
 ]
 for i, (*m, chat) in enumerate(rows, 1):
     db.execute('INSERT INTO message VALUES (?,?,?,?,?,?,?,?,?,?)', (i, *m))
