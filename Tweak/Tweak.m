@@ -991,7 +991,7 @@ __attribute__((constructor)) static void init(void) {
 		NSMutableArray *missing = [NSMutableArray array];
 		requireMethods(VC, @"MPRecentsTableViewController", @[
 			@"viewWillAppear:", @"reloadDataSourceForCalls:", @"recentsController:didChangeCalls:", @"recentCallAtTableViewIndex:",
-			@"tableView:didSelectRowAtIndexPath:", @"recentsController", @"recentCalls", @"setDataSourceNeedsReload:",
+			@"tableView:didSelectRowAtIndexPath:", @"recentsController", @"recentCalls", @"setDataSourceNeedsReload:", @"tableView",
 		], missing);
 		requireMethods(RC, @"PHRecentsController", @[@"recentCalls", @"deleteRecentCalls:", @"deleteAllRecentCalls"], missing);
 		requireMethods(item, @"PHRecentsItem", @[
@@ -1000,7 +1000,7 @@ __attribute__((constructor)) static void init(void) {
 		requireMethods(NSClassFromString(@"CHHandle"), @"CHHandle", @[@"initWithType:value:"], missing);
 		requireMethods(NSClassFromString(@"CHRecentCall"), @"CHRecentCall", @[
 			@"uniqueId", @"setUniqueId:", @"setCallerId:", @"setServiceProvider:", @"setRemoteParticipantHandles:", @"date",
-			@"setDate:", @"setCallStatus:",
+			@"setDate:", @"callStatus", @"setCallStatus:", @"callerId",
 		], missing);
 
 		if (!missing.count) {

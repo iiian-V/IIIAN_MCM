@@ -1,4 +1,4 @@
-TARGET := iphone:clang:16.5:16.0
+TARGET := iphone:clang:16.5:15.0
 INSTALL_TARGET_PROCESSES = MobilePhone MobileSMS
 
 include $(THEOS)/makefiles/common.mk

@@ -133,6 +133,10 @@ void MCMAttachPhoneSearch(MPRecentsTableViewController *vc) {
 	static MCMPhoneSearch *search;
 	UISearchController *controller = vc.navigationItem.searchController;
 	if (!controller) return;
+	// 결과를 보여주고 누르는 데 필요한 메서드가 없는 iOS에서는 원래 검색을 그대로 둔다
+	PHRecentsController *data = vc.recentsController;
+	if (![data respondsToSelector:@selector(itemForRecentCall:)] || ![data respondsToSelector:@selector(performDialRequestForRecentCall:)] ||
+	    ![vc respondsToSelector:@selector(showRecentCallDetailsViewControllerForRecentCall:animated:)]) return;
 	if (!search) {
 		search = [MCMPhoneSearch new];
 		MCMSearchSetUp(^MCMRawIndex *(int64_t lastRow, int64_t count, BOOL *unchanged, NSString **error) {
