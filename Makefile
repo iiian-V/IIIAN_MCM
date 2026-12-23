@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 # 전화 앱과 메시지 앱에 주입되는 트윅
 TWEAK_NAME = IIIAN_MCM
 IIIAN_MCM_ARCHS = arm64e
-IIIAN_MCM_FILES = Tweak/Tweak.m Tweak/MCMLabelGuard.m Tweak/PhoneSearch.m Tweak/MessagesSearch.m Tweak/MCMSearchIndex.m Tweak/MCMSearchView.m Shared/MCMRawIndex.m
+IIIAN_MCM_FILES = Tweak/Tweak.m Tweak/MCMLabelGuard.m Tweak/PhoneSearch.m Tweak/MessagesSearch.m Tweak/MessagesDates.m Tweak/MCMSearchIndex.m Tweak/MCMSearchView.m Shared/MCMRawIndex.m
 IIIAN_MCM_FRAMEWORKS = UIKit Foundation Contacts
 IIIAN_MCM_LIBRARIES = sqlite3
 IIIAN_MCM_CFLAGS = -fobjc-arc -IShared

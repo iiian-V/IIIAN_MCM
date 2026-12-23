@@ -2,6 +2,8 @@
 #pragma once
 #import "MCMSearchIndex.h"
 
+NSString *MCMWhenText(NSDate *date); // 2026-04-26 (수) 15:20
+
 @interface MCMSearchView : UIView
 @property (nonatomic, copy) void (^openMessage)(NSString *chatGuid, int64_t rowid);
 @property (nonatomic, copy) void (^openCall)(id call);

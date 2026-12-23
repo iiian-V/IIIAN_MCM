@@ -908,6 +908,7 @@ static void h_join(id self, SEL _cmd, id call) {
 #pragma mark - 설치
 
 void MCMInstallMessagesSearch(void); // MessagesSearch.m
+void MCMInstallMessagesDates(void); // MessagesDates.m
 
 typedef struct { const char *selector; void *hook; void *original; } Hook;
 
@@ -974,7 +975,11 @@ static void installRowHooks(void) {
 
 __attribute__((constructor)) static void init(void) {
 	@autoreleasepool {
-		if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) return MCMInstallMessagesSearch();
+		if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
+			MCMInstallMessagesSearch();
+			MCMInstallMessagesDates();
+			return;
+		}
 
 		gLog = os_log_create("com.iiian.mcm", "tweak");
 		gEntries = [NSMutableDictionary new];

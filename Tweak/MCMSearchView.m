@@ -2,7 +2,7 @@
 
 #define COLLAPSED_ROWS 3 // 통화와 대화는 "모두 보기"를 누르기 전까지 이만큼만
 
-static NSString *whenText(double date) {
+NSString *MCMWhenText(NSDate *date) {
 	static NSDateFormatter *formatter;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -11,8 +11,10 @@ static NSString *whenText(double date) {
 		formatter.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
 		formatter.dateFormat = @"yyyy-MM-dd (EEE) HH:mm";
 	});
-	return [formatter stringFromDate:[NSDate dateWithTimeIntervalSinceReferenceDate:date]];
+	return [formatter stringFromDate:date];
 }
+
+static NSString *whenText(double date) { return MCMWhenText([NSDate dateWithTimeIntervalSinceReferenceDate:date]); }
 
 static NSAttributedString *highlighted(NSString *text, NSArray<MCMWord *> *words, UIFont *font, UIColor *color) {
 	NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:text
