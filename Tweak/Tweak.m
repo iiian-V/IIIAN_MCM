@@ -524,7 +524,14 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 static void scrollToTop(MPRecentsTableViewController *vc) {
 	UITableView *table = vc.tableView;
 	[table layoutIfNeeded];
-	[table setContentOffset:CGPointMake(0, -table.adjustedContentInset.top) animated:NO];
+	// 멀리 내려가 있던 목록을 올리면 맨 위 줄들의 높이를 그제야 재면서 iOS가 위치를 두어 줄 밀어낸다.
+	// 높이를 재게 한 다음 밀려났으면 다시 올린다. 한 번 잰 높이는 남으므로 보통 두 번째에 멈춘다.
+	for (int i = 0; i < 4; i++) {
+		CGFloat top = -table.adjustedContentInset.top;
+		[table setContentOffset:CGPointMake(0, top) animated:NO];
+		[table layoutIfNeeded];
+		if (fabs(table.contentOffset.y - top) < 1) break;
+	}
 }
 
 static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
