@@ -1,5 +1,6 @@
-// 전화 앱 검색창(NiceCaller가 붙인 것)에서 통화와 문자를 함께 찾는다. 결과 화면은 메시지 앱과 같다.
+// 전화 앱 검색창에서 통화와 문자를 함께 찾는다. 결과 화면은 메시지 앱과 같다.
 //
+// 순정 전화 앱의 기록 화면에는 검색창이 없다. NiceCaller가 붙였으면 그것을 쓰고, 없으면 여기서 만든다.
 // NiceCaller의 검색은 걸러 낸 통화를 목록에 다시 넣는 방식이라 문자가 섞인 목록과 맞지 않는다.
 // 검색어를 받는 곳(searchResultsUpdater)을 여기로 바꾸고 목록 자체는 건드리지 않는다.
 // 검색을 열 때 고른 구분(전체, 전화, 문자, 부재중 전화, 스팸) 안에서만 찾는다. 검색 중에는 구분 버튼이 가려져 바뀌지 않는다.
@@ -133,14 +134,20 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 
 @end
 
-void MCMAttachPhoneSearch(MPRecentsTableViewController *vc) {
+void MCMAttachPhoneSearch(MPRecentsTableViewController *vc, BOOL create) {
 	static MCMPhoneSearch *search;
-	UISearchController *controller = vc.navigationItem.searchController;
-	if (!controller) return;
 	// 결과를 보여주고 누르는 데 필요한 메서드가 없는 iOS에서는 원래 검색을 그대로 둔다
 	PHRecentsController *data = vc.recentsController;
 	if (![data respondsToSelector:@selector(itemForRecentCall:)] || ![data respondsToSelector:@selector(performDialRequestForRecentCall:)] ||
 	    ![vc respondsToSelector:@selector(showRecentCallDetailsViewControllerForRecentCall:animated:)]) return;
+	UISearchController *controller = vc.navigationItem.searchController;
+	if (!controller) {
+		if (!create) return;
+		controller = [[UISearchController alloc] initWithSearchResultsController:nil];
+		controller.obscuresBackgroundDuringPresentation = NO;
+		vc.navigationItem.hidesSearchBarWhenScrolling = NO;
+		vc.navigationItem.searchController = controller;
+	}
 	if (!search) {
 		search = [MCMPhoneSearch new];
 		MCMSearchSetUp(^MCMRawIndex *(int64_t lastRow, int64_t count, BOOL *unchanged, NSString **error) {

@@ -55,10 +55,12 @@ static inline BOOL MCMIsOutgoing(CHRecentCall *call) { return call.callStatus ==
 @property (readonly) UILabel *subtitleLabel;
 @property (readonly) UILabel *callerDateLabel;      // 순정 날짜 칸
 @property (readonly) UILabel *ncdatelabel;          // NiceCaller가 순정 날짜 칸을 숨기고 대신 띄우는 칸
+@property (readonly) UIImageView *blockView;        // NiceCaller의 차단 표시. 아이콘 자리에 겹쳐 놓는다
 @property (readonly) UILabel *ncsecondlabel;        // NiceCaller의 셋째 줄 (번호 아래)
 @end
 
 NSArray *MCMCallsForSearch(void);             // 지금 고른 구분에서 찾을 통화. 메인 스레드에서 부른다 (Tweak.m)
 MCMTexts MCMTextsForSearch(void);             // 지금 고른 구분에서 찾을 문자 (Tweak.m)
 NSXPCConnection *MCMReaderConnection(void);   // 데몬 연결. 다 쓰면 invalidate한다 (Tweak.m)
-void MCMAttachPhoneSearch(MPRecentsTableViewController *vc); // 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다 (PhoneSearch.m)
+// 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다. create면 검색창이 없을 때 만든다 (PhoneSearch.m)
+void MCMAttachPhoneSearch(MPRecentsTableViewController *vc, BOOL create);

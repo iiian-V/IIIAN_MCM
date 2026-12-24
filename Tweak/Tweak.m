@@ -241,6 +241,13 @@ MCMTexts MCMTextsForSearch(void) {
 	}
 }
 
+// 최근 통화 탭의 화면인지. 다른 트윅이 같은 화면을 하나 더 만들어 쓰기도 하는데(NiceCaller는 T9 방식에 따라 키패드 안에
+// 넣는다) 그 화면에 문자를 섞거나 버튼을 붙이면 안 되므로 모든 훅이 이것부터 확인하고 원래 구현으로 넘긴다.
+static BOOL isHistory(MPRecentsTableViewController *vc) {
+	UIViewController *parent = vc.parentViewController, *known = gController;
+	return parent ? [parent isKindOfClass:UINavigationController.class] : !known || known == vc;
+}
+
 static void reloadList(void) {
 	MPRecentsTableViewController *vc = gController;
 	if (!vc) return;
@@ -530,8 +537,18 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
 	UINavigationBar *bar = vc.navigationController.navigationBar;
+	if (!bar) return;
+	if (!bar.prefersLargeTitles) bar.prefersLargeTitles = YES;
+	if (!bar.prefersLargeTitles) {
+		// 다른 트윅(Lynx 등)이 큰 제목을 쓰지 못하게 막아 두었다. 순정 자리(윗줄 가운데)에 두고, 좁으므로 칸을 글자에 맞춘다.
+		if (vc.navigationItem.titleView == control) return;
+		[control removeFromSuperview];
+		control.apportionsSegmentWidthsByContent = YES;
+		vc.navigationItem.titleView = control;
+		return;
+	}
 	UIView *row = largeTitleRow(bar);
-	if (!row) return; // 구조가 다르면 원래 자리(윗줄)에 그대로 둔다
+	if (!row) return; // 구조가 다르거나 아직 없으면 원래 자리(윗줄)에 그대로 둔다
 
 	// 큰 제목 줄은 목록을 내리면 접힌다. 움직이지 않는 스크롤 뷰를 대신 지켜보게 해서 늘 펼쳐 둔다.
 	static UIScrollView *still;
@@ -563,6 +580,7 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 		row.clipsToBounds = YES;
 		row.userInteractionEnabled = YES;
 		control.autoresizingMask = UIViewAutoresizingNone; // 자리는 placeTabs가 정한다
+		control.apportionsSegmentWidthsByContent = NO;
 		[row addSubview:control];
 	}
 	placeTabs(control, bar);
@@ -599,7 +617,7 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 	moveTabsBelowTitle(vc);
 	placeSettingsButton(vc);
 	widenSearchBar(vc);
-	MCMAttachPhoneSearch(vc);
+	MCMAttachPhoneSearch(vc, NO);
 }
 
 static void scrollToTop(MPRecentsTableViewController *vc) {
@@ -624,7 +642,7 @@ static void selectFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
 
 static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
 static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISegmentedControl *sender) {
-	if (sender != self.tableViewDisplayModeSegmentedControl) return o_segmentChanged(self, _cmd, sender);
+	if (!isHistory(self) || sender != self.tableViewDisplayModeSegmentedControl) return o_segmentChanged(self, _cmd, sender);
 	NSArray<NSNumber *> *shown = shownFilters();
 	NSInteger index = sender.selectedSegmentIndex;
 	if (index >= 0 && index < (NSInteger)shown.count) selectFilter(self, shown[index].integerValue);
@@ -673,14 +691,15 @@ static UIMenu *settingsMenu(MPRecentsTableViewController *vc) {
 }
 #pragma clang diagnostic pop
 
-// 편집 중에는 순정 "지우기"가 이 자리를 쓴다.
+// 편집 중에는 순정 "지우기"가 이 자리를 쓴다. 다른 트윅이 넣은 버튼이 있으면 그 앞에 나란히 놓는다.
 static void placeSettingsButton(MPRecentsTableViewController *vc) {
-	if (vc.isEditing || vc.navigationItem.leftBarButtonItem) return;
+	NSArray *others = vc.navigationItem.leftBarButtonItems ?: @[];
+	if (vc.isEditing || (gSettings && [others containsObject:gSettings])) return;
 	if (!gSettings) {
 		gSettings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] menu:settingsMenu(vc)];
 		gSettings.accessibilityLabel = @"설정";
 	}
-	vc.navigationItem.leftBarButtonItem = gSettings;
+	vc.navigationItem.leftBarButtonItems = [@[gSettings] arrayByAddingObjectsFromArray:others];
 }
 
 static void (*o_setNavigationItems)(id, SEL, BOOL, BOOL);
@@ -688,9 +707,9 @@ static void h_setNavigationItems(MPRecentsTableViewController *self, SEL _cmd, B
 	// 전화 앱은 왼쪽 버튼을 뺐다가 다시 정한다. 그러면 열려 있던 설정 메뉴가 닫히므로 바꿀 것이 없으면 부르지 않는다.
 	// "편집"은 줄이 있을 때만 나온다.
 	UINavigationItem *item = self.navigationItem;
-	if (!self.isEditing && gSettings && item.leftBarButtonItem == gSettings && !item.rightBarButtonItem == !self.recentCalls.count) return;
+	if (!self.isEditing && gSettings && [item.leftBarButtonItems containsObject:gSettings] && !item.rightBarButtonItem == !self.recentCalls.count) return;
 	o_setNavigationItems(self, _cmd, editing, animated);
-	if ([self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) placeSettingsButton(self);
+	if (isHistory(self) && [self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) placeSettingsButton(self);
 }
 
 // 전화 앱은 켜질 때 이 함수로 탭의 배지를 정한다. 키패드로 켜져 목록이 아직 나타나지 않아도 탭 이름은 여기서 바뀐다.
@@ -720,6 +739,7 @@ static void clearFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
 
 static void (*o_clear)(id, SEL, id);
 static void h_clear(MPRecentsTableViewController *self, SEL _cmd, id sender) {
+	if (!isHistory(self)) return o_clear(self, _cmd, sender);
 	MCMFilter filter = gFilter;
 	NSString *button = @[@"통화·문자 모두 지우기", @"모든 통화 지우기", @"모든 문자 숨기기", @"모든 부재중 전화 지우기", @"모든 스팸 숨기기"][filter];
 	NSString *note = @[
@@ -739,6 +759,7 @@ static void installRowHooks(void);
 
 static void (*o_viewWillAppear)(id, SEL, BOOL);
 static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
+	if (!isHistory(self)) return o_viewWillAppear(self, _cmd, animated);
 	gController = self;
 	installRowHooks();
 	o_viewWillAppear(self, _cmd, animated);
@@ -746,6 +767,11 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 	UITabBar *bar = self.tabBarController.tabBar;
 	if (bar && !bar.scrollEdgeAppearance) bar.scrollEdgeAppearance = bar.standardAppearance;
 	setUpHeader(self);
+	// NiceCaller는 이 훅보다 바깥에서 검색창을 만든다. 그 다음 차례까지 없으면 직접 만든다.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		MCMAttachPhoneSearch(self, YES);
+		widenSearchBar(self);
+	});
 	refreshMessages(NO);
 }
 
@@ -753,14 +779,16 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 static void (*o_viewDidAppear)(id, SEL, BOOL);
 static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL animated) {
 	o_viewDidAppear(self, _cmd, animated);
+	if (!isHistory(self)) return;
+	placeSettingsButton(self); // 그사이 다른 트윅이 왼쪽 버튼을 바꿨으면 다시 넣는다
 	// NiceCaller는 이 훅보다 바깥에서 검색창을 준비하므로, 그 일이 끝난 다음에 다시 확인한다
-	dispatch_async(dispatch_get_main_queue(), ^{ MCMAttachPhoneSearch(self); });
+	dispatch_async(dispatch_get_main_queue(), ^{ MCMAttachPhoneSearch(self, YES); });
 	static BOOL positioned;
 	if (positioned) return;
 	positioned = YES;
 	moveTabsBelowTitle(self);
 	widenSearchBar(self);
-	MCMAttachPhoneSearch(self);
+	MCMAttachPhoneSearch(self, NO);
 	[self.navigationController.view layoutIfNeeded];
 	scrollToTop(self);
 }
@@ -768,13 +796,13 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 static void (*o_viewWillLayout)(id, SEL);
 static void h_viewWillLayout(MPRecentsTableViewController *self, SEL _cmd) {
 	o_viewWillLayout(self, _cmd);
-	MCMAttachPhoneSearch(self);
+	if (!isHistory(self)) return;
+	MCMAttachPhoneSearch(self, NO);
 	// 상세 화면으로 넘어가는 중에는 건드리지 않는다
 	UINavigationController *nav = self.navigationController;
 	if (nav.topViewController != self || !self.view.window || ![self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UIView *row = largeTitleRow(nav.navigationBar);
-	if (!row) return;
-	if (self.tableViewDisplayModeSegmentedControl.superview != row) moveTabsBelowTitle(self);
+	if (!row || !nav.navigationBar.prefersLargeTitles || self.tableViewDisplayModeSegmentedControl.superview != row) moveTabsBelowTitle(self);
 	else placeTabs(self.tableViewDisplayModeSegmentedControl, nav.navigationBar);
 }
 
@@ -790,8 +818,8 @@ static BOOL sameCalls(NSArray<CHRecentCall *> *a, NSArray<CHRecentCall *> *b, BO
 
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
 static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArray *calls) {
+	if (!NSThread.isMainThread || !isHistory(self)) return o_reloadForCalls(self, _cmd, calls);
 	gController = self;
-	if (!NSThread.isMainThread) return o_reloadForCalls(self, _cmd, calls);
 	// 거르는 일은 rowsForFilter가 하므로 순정의 "부재중만" 모드(1)는 쓰지 않는다
 	Ivar mode = class_getInstanceVariable(object_getClass(self), "_tableViewDisplayMode");
 	if (mode) *(long long *)((uint8_t *)(__bridge void *)self + ivar_getOffset(mode)) = 0;
@@ -816,6 +844,7 @@ static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArr
 static BOOL gContactsChanged; // 메인 스레드 전용. 통화는 같아도 이름이 달라졌을 수 있다
 static void (*o_didChangeCalls)(id, SEL, id, NSArray *);
 static void h_didChangeCalls(MPRecentsTableViewController *self, SEL _cmd, id controller, NSArray *calls) {
+	if (!isHistory(self)) return o_didChangeCalls(self, _cmd, controller, calls);
 	gController = self;
 	if (NSThread.isMainThread && self.isViewLoaded && !self.isEditing) {
 		if (!gContactsChanged && !self.dataSourceNeedsReload && gCalls.count && sameCalls(gCalls, callsWithoutMessages(calls ?: @[]), NO)) return;
@@ -876,6 +905,9 @@ static void applyIcon(UITableViewCell *cell, CHRecentCall *call) {
 	slot.hidden = NO;
 	slot.image = nil;
 	slot.hidden = YES;
+	// NiceCaller는 차단한 번호의 표시를 같은 자리에 놓는다. 겹치지 않게 아이콘 바로 아래로 옮긴다.
+	UIView *block = [cell respondsToSelector:@selector(blockView)] ? ((MPRecentsTableViewCell *)cell).blockView : nil;
+	block.transform = CGAffineTransformMakeTranslation(-3, 24);
 }
 
 static UILabel *visibleDateLabel(UITableViewCell *cell) {
@@ -963,6 +995,7 @@ static void applyTexts(UITableViewCell *cell, CHRecentCall *call) {
 static UITableViewCell *(*o_cellForRow)(id, SEL, UITableView *, NSIndexPath *);
 static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
 	UITableViewCell *cell = o_cellForRow(self, _cmd, tableView, indexPath);
+	if (!isHistory(self)) return cell;
 	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
 	applyIcon(cell, call);
 	applyTexts(cell, call);
@@ -972,6 +1005,7 @@ static UITableViewCell *h_cellForRow(MPRecentsTableViewController *self, SEL _cm
 static void (*o_willDisplay)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *);
 static void h_willDisplay(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
 	if (o_willDisplay) o_willDisplay(self, _cmd, tableView, cell, indexPath);
+	if (!isHistory(self)) return;
 	CHRecentCall *call = [self recentCallAtTableViewIndex:indexPath.row];
 	applyIcon(cell, call);
 	applyTexts(cell, call);
@@ -1006,7 +1040,7 @@ static id h_reportAction(id self, SEL _cmd, id call) {
 	return entryForCall(call) ? nil : o_reportAction(self, _cmd, call);
 }
 
-// 문자 줄을 밀었을 때는 삭제만 남긴다. "리포트"는 통화 신고 버튼이다.
+// 문자 줄을 밀었을 때는 순정 삭제만 남긴다. "리포트"는 통화 신고 버튼이고, NiceCaller는 뒤에 차단 버튼을 덧붙인다.
 // iOS 16 전화 앱은 아직 이 옛 방식으로 버튼을 만든다.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -1014,9 +1048,9 @@ static NSArray *(*o_editActions)(id, SEL, UITableView *, NSIndexPath *);
 static NSArray *h_editActions(MPRecentsTableViewController *self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
 	NSArray *actions = o_editActions(self, _cmd, tableView, indexPath);
 	if (!entryForCall([self recentCallAtTableViewIndex:indexPath.row])) return actions;
-	return [actions filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UITableViewRowAction *action, id _) {
-		return action.style == UITableViewRowActionStyleDestructive;
-	}]];
+	for (UITableViewRowAction *action in actions)
+		if (action.style == UITableViewRowActionStyleDestructive) return @[action];
+	return @[];
 }
 #pragma clang diagnostic pop
 
