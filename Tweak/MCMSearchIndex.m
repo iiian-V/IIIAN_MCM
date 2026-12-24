@@ -38,7 +38,8 @@ static NSString *contactKey(NSString *handle) {
 	return domesticNumber([[handle componentsSeparatedByCharactersInSet:other] componentsJoinedByString:@""]);
 }
 
-static NSDictionary<NSString *, NSString *> *contactNames(void) {
+// 번호·이메일 → 이름. labels가 YES면 이름 뒤에 "휴대전화" 같은 구분도 붙인다(바뀌었는지 비교할 때만 쓴다).
+static NSDictionary<NSString *, NSString *> *contactNames(BOOL labels) {
 	NSMutableDictionary *names = [NSMutableDictionary dictionary];
 	CNContactFetchRequest *request = [[CNContactFetchRequest alloc] initWithKeysToFetch:@[
 		CNContactPhoneNumbersKey, CNContactEmailAddressesKey, [CNContactFormatter descriptorForRequiredKeysForStyle:CNContactFormatterStyleFullName],
@@ -46,10 +47,40 @@ static NSDictionary<NSString *, NSString *> *contactNames(void) {
 	[[CNContactStore new] enumerateContactsWithFetchRequest:request error:nil usingBlock:^(CNContact *contact, BOOL *stop) {
 		NSString *name = [CNContactFormatter stringFromContact:contact style:CNContactFormatterStyleFullName];
 		if (!name.length) return;
-		for (CNLabeledValue<CNPhoneNumber *> *v in contact.phoneNumbers) names[contactKey(v.value.stringValue)] = name;
+		for (CNLabeledValue<CNPhoneNumber *> *v in contact.phoneNumbers) names[contactKey(v.value.stringValue)] = labels ? [NSString stringWithFormat:@"%@\n%@", name, v.label] : name;
 		for (CNLabeledValue<NSString *> *v in contact.emailAddresses) names[contactKey(v.value)] = name;
 	}];
 	return names;
+}
+
+// 연락처 변경 알림은 전화 앱을 쓰는 동안 몇 초마다 온다. 무언가가 연락처 저장소에 계속 기록하지만 이름과 번호는 그대로다.
+// 그때마다 목록과 색인을 다시 만들면 화면이 멈추므로 내용을 비교한다.
+void MCMObserveContacts(void (^changed)(void)) {
+	static dispatch_queue_t queue;
+	static NSMutableArray *observers; // queue 전용
+	static NSDictionary *last;             // queue 전용
+	static _Atomic BOOL waiting;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		queue = dispatch_queue_create("com.iiian.mcm.contacts", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+		observers = [NSMutableArray array];
+		void (^compare)(void) = ^{
+			waiting = NO;
+			NSDictionary *now = contactNames(YES);
+			BOOL same = !last || [now isEqualToDictionary:last];
+			last = now;
+			if (same) return;
+			for (void (^observer)(void) in observers) observer();
+		};
+		// 앱이 켜지는 동안에는 방해하지 않는다. 그 전에 바뀐 연락처는 이름을 처음 찾을 때 이미 반영된다.
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, compare);
+		[NSNotificationCenter.defaultCenter addObserverForName:CNContactStoreDidChangeNotification object:nil queue:nil usingBlock:^(id _) {
+			if (waiting) return; // 연달아 오는 알림은 한 번만 비교한다
+			waiting = YES;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), queue, compare);
+		}];
+	});
+	dispatch_async(queue, ^{ [observers addObject:[changed copy]]; });
 }
 
 static MCMParty *makePerson(NSString *handle, NSDictionary *names) {
@@ -87,7 +118,7 @@ static MCMParty *makeChat(NSDictionary *d, NSDictionary *names) {
 static MCMIndex *makeIndex(MCMRawIndex *raw) {
 	MCMIndex *x = [MCMIndex new];
 	x.raw = raw;
-	NSDictionary *names = contactNames();
+	NSDictionary *names = contactNames(NO);
 	NSMutableArray *people = [NSMutableArray array], *chats = [NSMutableArray array];
 	for (NSString *handle in raw.people) [people addObject:makePerson(handle, names)];
 	for (NSDictionary *d in raw.chats) [chats addObject:makeChat(d, names)];
@@ -149,17 +180,19 @@ static uint32_t matchMask(NSData *key, const mcm_term *terms, size_t n) {
 
 // 단어가 모두 들어 있는 것을 찾는다. 단어마다 보낸 사람, 대화방, 내용 중 어디에 있어도 된다.
 // 그사이 검색어가 바뀌면 nil을 돌려주고 그만둔다.
-static MCMResults *findTerms(MCMIndex *x, NSArray<MCMParty *> *calls, const mcm_term *terms, size_t n, NSUInteger generation) {
+static MCMResults *findTerms(MCMIndex *x, NSArray<MCMParty *> *calls, MCMTexts texts, const mcm_term *terms, size_t n, NSUInteger generation) {
 	const uint32_t all = (1u << n) - 1;
 	MCMResults *results = [MCMResults new];
 	results.index = x;
 	results.calls = [calls filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MCMParty *c, id _) {
 		return matchMask(c.key, terms, n) == all;
 	}]];
-	if (!x) return results;
+	if (!x || texts == MCMTextsNone) return results;
 
 	NSMutableData *personMasks = [NSMutableData dataWithLength:(x.people.count + 1) * sizeof(uint32_t)];
 	NSMutableData *chatMasks = [NSMutableData dataWithLength:(x.chats.count + 1) * sizeof(uint32_t)];
+	NSMutableData *skippedChats = [NSMutableData dataWithLength:x.chats.count + 1]; // 범위 밖이면 1
+	uint8_t *skip = skippedChats.mutableBytes;
 	uint32_t *pm = personMasks.mutableBytes, *cm = chatMasks.mutableBytes;
 	NSUInteger i = 0;
 	for (MCMParty *p in x.people) pm[i++] = matchMask(p.key, terms, n);
@@ -167,7 +200,9 @@ static MCMResults *findTerms(MCMIndex *x, NSArray<MCMParty *> *calls, const mcm_
 	NSMutableArray<MCMParty *> *chats = [NSMutableArray array];
 	for (MCMParty *c in x.chats) {
 		cm[i] = matchMask(c.key, terms, n);
-		if (cm[i++] == all && c.lastRow) [chats addObject:c];
+		skip[i] = texts != MCMTextsAll && c.junk != (texts == MCMTextsJunk);
+		if (cm[i] == all && !skip[i] && c.lastRow) [chats addObject:c];
+		i++;
 	}
 	[chats sortUsingComparator:^NSComparisonResult(MCMParty *a, MCMParty *b) {
 		return a.lastDate > b.lastDate ? NSOrderedAscending : a.lastDate < b.lastDate ? NSOrderedDescending : NSOrderedSame;
@@ -189,6 +224,7 @@ static MCMResults *findTerms(MCMIndex *x, NSArray<MCMParty *> *calls, const mcm_
 	uint32_t total = (uint32_t)(x.raw.rows.length / sizeof(MCMRow));
 	for (uint32_t r = 0; r < total; r++) {
 		if (r % 2048 == 0 && gGeneration != generation) return nil;
+		if (skip[rows[r].chat]) continue;
 		uint32_t mask = cm[rows[r].chat] | (rows[r].person >= 0 ? pm[rows[r].person] : 0);
 		for (size_t t = 0; t < n && mask != all; t++)
 			if (!(mask & 1u << t) && mcm_contains(folded + spans[r].offset, spans[r].length, &terms[t])) mask |= 1u << t;
@@ -227,7 +263,7 @@ static MCMResults *findTerms(MCMIndex *x, NSArray<MCMParty *> *calls, const mcm_
 
 @end
 
-static MCMResults *find(NSString *query, NSArray<MCMParty *> *calls, NSUInteger generation) {
+static MCMResults *find(NSString *query, NSArray<MCMParty *> *calls, MCMTexts texts, NSUInteger generation) {
 	NSArray *parts = [query componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 	parts = [parts filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
 	if (parts.count > MAX_WORDS) parts = [parts subarrayWithRange:NSMakeRange(0, MAX_WORDS)];
@@ -243,7 +279,7 @@ static MCMResults *find(NSString *query, NSArray<MCMParty *> *calls, NSUInteger 
 			terms[words.count] = w.term;
 			[words addObject:w];
 		}
-		results = findTerms(gIndex, calls, terms, words.count, generation);
+		results = findTerms(gIndex, calls, texts, terms, words.count, generation);
 		if (!results) return nil;
 		results.words = words;
 		if (results.calls.count || results.chats.count || results.rows.length) break;
@@ -257,9 +293,9 @@ void MCMSearchSetUp(MCMLoader loader) {
 	gLog = os_log_create("com.iiian.mcm", "search");
 	gLoader = [loader copy];
 	gQueue = dispatch_queue_create("com.iiian.mcm.search", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-	[NSNotificationCenter.defaultCenter addObserverForName:CNContactStoreDidChangeNotification object:nil queue:nil usingBlock:^(id _) {
+	MCMObserveContacts(^{
 		dispatch_async(gQueue, ^{ gContactsStale = YES; });
-	}];
+	});
 }
 
 void MCMSearchRefresh(BOOL onlyIfMissing) {
@@ -268,13 +304,13 @@ void MCMSearchRefresh(BOOL onlyIfMissing) {
 
 void MCMSearchCancel(void) { gGeneration++; }
 
-void MCMSearchRun(NSString *query, NSArray<MCMParty *> *calls, void (^done)(MCMResults *, NSString *)) {
+void MCMSearchRun(NSString *query, NSArray<MCMParty *> *calls, MCMTexts texts, void (^done)(MCMResults *, NSString *)) {
 	NSUInteger generation = ++gGeneration;
 	dispatch_async(gQueue, ^{
 		if (gGeneration != generation) return;
-		if (!gIndex) refresh();
-		MCMResults *results = find(query, calls, generation);
-		NSString *error = gIndex ? nil : gError ?: @"문자를 읽지 못했습니다";
+		if (!gIndex && texts != MCMTextsNone) refresh();
+		MCMResults *results = find(query, calls, texts, generation);
+		NSString *error = gIndex || texts == MCMTextsNone ? nil : gError ?: @"문자를 읽지 못했습니다";
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (gGeneration == generation) done(results, error);
 		});

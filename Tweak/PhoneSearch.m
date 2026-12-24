@@ -2,6 +2,7 @@
 //
 // NiceCaller의 검색은 걸러 낸 통화를 목록에 다시 넣는 방식이라 문자가 섞인 목록과 맞지 않는다.
 // 검색어를 받는 곳(searchResultsUpdater)을 여기로 바꾸고 목록 자체는 건드리지 않는다.
+// 검색을 열 때 고른 구분(전체, 전화, 문자, 부재중 전화, 스팸) 안에서만 찾는다. 검색 중에는 구분 버튼이 가려져 바뀌지 않는다.
 #import "MCMNumbers.h"
 #import "MCMSearchView.h"
 #import "PhoneApp.h"
@@ -68,17 +69,19 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 @property (nonatomic, weak) MPRecentsTableViewController *owner;
 @property (nonatomic, strong) MCMSearchView *view;
 @property (nonatomic, copy) NSArray<MCMParty *> *calls; // 검색을 시작할 때 만든다
+@property (nonatomic) NSUInteger session; // 검색을 열고 닫을 때마다 는다. 지난 구분의 통화가 늦게 들어오는 것을 막는다
 @end
 
 @implementation MCMPhoneSearch
 
 - (void)prepare {
 	MCMSearchRefresh(NO);
-	NSArray *source = MCMCurrentCalls();
+	NSArray *source = MCMCallsForSearch();
+	NSUInteger session = self.session;
 	PHRecentsController *data = self.owner.recentsController;
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 		NSArray *calls = partiesForCalls(source, data);
-		dispatch_async(dispatch_get_main_queue(), ^{ if (!self.calls) self.calls = calls; });
+		dispatch_async(dispatch_get_main_queue(), ^{ if (self.session == session && !self.calls) self.calls = calls; });
 	});
 }
 
@@ -87,7 +90,7 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 	// 목록의 줄을 누른 것과 똑같이 처리해서 다른 트윅의 발신 확인 등이 그대로 동작하게 한다
 	NSUInteger row = [vc.recentCalls indexOfObject:call];
 	if (row != NSNotFound) return [vc tableView:vc.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
-	// 문자나 스팸 탭에서 검색한 경우에는 목록에 그 통화가 없다
+	// 검색하는 사이에 목록이 바뀌어 그 통화가 없을 때
 	UIAlertController *alert = [UIAlertController alertControllerWithTitle:[vc.recentsController itemForRecentCall:call].localizedTitle
 	                                                               message:@"전화를 걸까요?" preferredStyle:UIAlertControllerStyleAlert];
 	[alert addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
@@ -105,6 +108,7 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 		self.view.hidden = YES;
 		[self.view clear];
 		self.calls = nil;
+		self.session++;
 		if (controller.isActive) [self prepare]; // 검색창을 연 순간. 치기 시작할 때쯤 준비된다
 		return;
 	}
@@ -122,9 +126,9 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 	[vc.view bringSubviewToFront:self.view];
 	self.view.hidden = NO;
 	[self.view showWaiting];
-	if (!self.calls) self.calls = partiesForCalls(MCMCurrentCalls(), vc.recentsController);
+	if (!self.calls) self.calls = partiesForCalls(MCMCallsForSearch(), vc.recentsController);
 	MCMSearchView *view = self.view;
-	MCMSearchRun(query, self.calls, ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
+	MCMSearchRun(query, self.calls, MCMTextsForSearch(), ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
 }
 
 @end

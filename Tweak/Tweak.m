@@ -23,6 +23,7 @@
 #define HIDDEN_GUIDS_KEY @"IIIAN_MCM.hiddenGuids"
 #define HIDDEN_BEFORE_KEY @"IIIAN_MCM.hiddenBefore"
 #define HIDDEN_SPAM_BEFORE_KEY @"IIIAN_MCM.hiddenSpamBefore"
+#define HIDDEN_FILTERS_KEY @"IIIAN_MCM.hiddenFilters" // 설정에서 끈 구분의 번호
 #define MAX_HIDDEN_GUIDS 3000
 // 통화가 이만큼 있으면 가장 오래된 통화보다 더 오래된 문자는 보여주지 않는다.
 #define FULL_CALL_LIST 50
@@ -30,7 +31,7 @@
 #pragma mark - 문자 항목
 
 @interface MCMEntry : NSObject
-@property (nonatomic, copy) NSArray<NSDictionary *> *messages; // 최신순, 1개 이상
+@property (atomic, copy) NSArray<NSDictionary *> *messages; // 최신순, 1개 이상. 작업 큐에서도 쓴다
 @property (nonatomic, strong) CHRecentCall *call;
 @end
 @implementation MCMEntry
@@ -45,8 +46,21 @@ static NSArray<NSDictionary *> *gSpam;     // 위와 같고 정크만
 typedef NS_ENUM(NSInteger, MCMFilter) { MCMFilterAll, MCMFilterCalls, MCMFilterMessages, MCMFilterMissed, MCMFilterSpam };
 static NSArray<NSString *> *filterTitles(void) { return @[@"전체", @"전화", @"문자", @"부재중 전화", @"스팸"]; }
 static NSArray *gCalls;   // 메인 스레드 전용. 마지막으로 받은 전체 통화
-NSArray *MCMCurrentCalls(void) { return gCalls; }
-static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 전체
+static MCMFilter gFilter; // 메인 스레드 전용. 저장하지 않으므로 앱을 새로 켜면 항상 첫 구분(보통 전체)
+static NSArray *gMerged[MCMFilterSpam + 1]; // 메인 스레드 전용. 구분마다 합쳐 둔 목록. 통화나 문자가 바뀌면 비운다
+
+static void dropMerged(void) {
+	for (size_t i = 0; i < sizeof(gMerged) / sizeof(*gMerged); i++) gMerged[i] = nil;
+}
+
+// 설정에서 켜 둔 구분. 순서는 늘 같고 하나 이상이다.
+static NSArray<NSNumber *> *shownFilters(void) {
+	NSArray *hidden = [NSUserDefaults.standardUserDefaults arrayForKey:HIDDEN_FILTERS_KEY];
+	NSMutableArray *shown = [NSMutableArray array];
+	for (NSUInteger i = 0; i < filterTitles().count; i++)
+		if (![hidden containsObject:@(i)]) [shown addObject:@(i)];
+	return shown.count ? shown : @[@(MCMFilterAll)];
+}
 
 static NSDictionary<NSString *, NSString *> *gNames; // 번호 → 표시 이름. 교체만 하고 고치지 않는다
 static NSMutableDictionary<NSString *, MCMEntry *> *gEntries; // uniqueId → 항목. gEntries로 잠근다
@@ -89,8 +103,15 @@ static NSString *entryTitle(MCMEntry *e) {
 	return people > 1 ? [NSString stringWithFormat:@"%@ 외 %lu명", name, (unsigned long)people - 1] : name;
 }
 
-static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
-	NSString *value = withoutSuffix(m[kMCMHandle]);
+// 번호 정리는 한 건에 수십 µs가 걸려 문자 수천 건이면 화면이 멈춘다. 번호마다 한 번만 하고,
+// 문자를 가져올 때 미리 해 둔다. 어느 스레드에서 불러도 된다.
+static CHHandle *callHandle(NSString *value) {
+	static NSCache *cache;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ cache = [NSCache new]; });
+	CHHandle *known = [cache objectForKey:value];
+	if (known) return known;
+
 	Class H = NSClassFromString(@"CHHandle");
 	CHHandle *handle = nil;
 	if ([value containsString:@"@"]) {
@@ -101,7 +122,13 @@ static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
 		handle = [H normalizedPhoneNumberHandleForValue:value isoCountryCode:@"kr"];
 	}
 	if (!handle) handle = [[H alloc] initWithType:2 value:value]; // 전화번호
+	if (handle) [cache setObject:handle forKey:value];
+	return handle;
+}
 
+static CHRecentCall *makeCall(NSString *uid, NSDictionary *m) {
+	NSString *value = withoutSuffix(m[kMCMHandle]);
+	CHHandle *handle = callHandle(value);
 	CHRecentCall *call = [NSClassFromString(@"CHRecentCall") new];
 	call.uniqueId = uid;
 	call.callerId = numberLine(value);
@@ -199,6 +226,21 @@ static NSArray *rowsForFilter(NSArray *input) {
 	}
 }
 
+// 전화 앱 검색이 찾을 범위 (PhoneSearch.m)
+NSArray *MCMCallsForSearch(void) {
+	return gFilter == MCMFilterMessages || gFilter == MCMFilterSpam ? @[] : gFilter == MCMFilterMissed ? rowsForFilter(gCalls ?: @[]) : gCalls;
+}
+
+MCMTexts MCMTextsForSearch(void) {
+	switch (gFilter) {
+		case MCMFilterAll:
+		case MCMFilterMessages: return MCMTextsNormal;
+		case MCMFilterSpam: return MCMTextsJunk;
+		case MCMFilterCalls:
+		case MCMFilterMissed: return MCMTextsNone;
+	}
+}
+
 static void reloadList(void) {
 	MPRecentsTableViewController *vc = gController;
 	if (!vc) return;
@@ -227,12 +269,14 @@ static void hideEntries(NSArray<MCMEntry *> *entries) {
 	[defaults setObject:hidden forKey:HIDDEN_GUIDS_KEY];
 	gMessages = visibleMessages(gMessages);
 	gSpam = visibleMessages(gSpam);
+	dropMerged();
 }
 
 static void hideAll(BOOL spam) {
 	[NSUserDefaults.standardUserDefaults setObject:[NSDate date] forKey:spam ? HIDDEN_SPAM_BEFORE_KEY : HIDDEN_BEFORE_KEY];
 	if (spam) gSpam = @[];
 	else gMessages = @[];
+	dropMerged();
 }
 
 #pragma mark - 화면
@@ -347,7 +391,9 @@ static NSDictionary *namesForMessages(NSArray *messages) {
 	CNContactStore *store = [CNContactStore new];
 	for (NSDictionary *m in messages) {
 		NSString *handle = m[kMCMHandle];
-		if (!cache[handle]) cache[handle] = lookUpName(store, handle);
+		if (cache[handle]) continue;
+		cache[handle] = lookUpName(store, handle);
+		callHandle(withoutSuffix(handle)); // 메인 스레드가 기다리지 않도록 미리 만든다
 	}
 	return [cache copy];
 }
@@ -364,6 +410,15 @@ static void applyMessages(NSArray *messages, NSDictionary *names) {
 	if ([normal isEqualToArray:gMessages] && [spam isEqualToArray:gSpam] && [names isEqualToDictionary:gNames]) return;
 	gMessages = normal;
 	gSpam = spam;
+	dropMerged();
+	// 문자·스팸 구분은 통화와 상관없으므로 미리 합쳐 둔다. 처음 눌렀을 때 기다리지 않는다.
+	dispatch_async(workQueue(), ^{
+		NSArray *messageRows = merge(@[], normal), *spamRows = merge(@[], spam);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (gMessages == normal && !gMerged[MCMFilterMessages]) gMerged[MCMFilterMessages] = messageRows;
+			if (gSpam == spam && !gMerged[MCMFilterSpam]) gMerged[MCMFilterSpam] = spamRows;
+		});
+	});
 	@synchronized(gEntries) {
 		gNames = names;
 	}
@@ -380,7 +435,8 @@ NSXPCConnection *MCMReaderConnection(void) {
 }
 
 // 메인 스레드에서 부른다. 바뀐 것이 없으면 화면을 건드리지 않는다.
-static void refreshMessages(void) {
+// quiet는 앱이 막 켜질 때 미리 가져오는 것. 실패해도 알리지 않고 목록이 나타난 뒤 다시 가져온다.
+static void refreshMessages(BOOL quiet) {
 	if (gFetching) return;
 	gFetching = YES;
 
@@ -390,7 +446,9 @@ static void refreshMessages(void) {
 			gFetching = NO;
 			[connection invalidate];
 			if (messages) applyMessages(messages, names);
-			else reportProblem([@"문자 기록을 가져오지 못했습니다.\n" stringByAppendingString:error ?: @""]);
+			else if (!error) return; // 지난번과 같다
+			else if (!quiet) reportProblem([@"문자 기록을 가져오지 못했습니다.\n" stringByAppendingString:error]);
+			else if (gController) refreshMessages(NO);
 		});
 	};
 	id<MCMReaderProtocol> reader = [connection remoteObjectProxyWithErrorHandler:^(NSError *e) {
@@ -398,12 +456,16 @@ static void refreshMessages(void) {
 	}];
 	[reader fetchRecentMessagesWithLimit:FETCH_LIMIT reply:^(NSData *data, NSString *error) {
 		dispatch_async(workQueue(), ^{
+			static NSData *last; // workQueue 전용. 번호 이름까지 다 찾아 넘긴 마지막 자료
+			if (data && [data isEqualToData:last] && nameCache().count) return finish(nil, nil, nil);
 			NSArray *messages = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] : nil;
 			if (![messages isKindOfClass:NSArray.class]) return finish(nil, nil, error ?: @"응답 형식 오류");
 			messages = [messages filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id m, id _) {
 				return isValidMessage(m);
 			}]];
-			finish(messages, namesForMessages(messages), nil);
+			NSDictionary *names = namesForMessages(messages);
+			last = data;
+			finish(messages, names, nil);
 		});
 	}];
 }
@@ -456,6 +518,14 @@ static void widenSearchBar(MPRecentsTableViewController *vc) {
 // 그 줄 안에 넣어야 검색 중이거나 상세 화면으로 갔을 때 줄과 함께 사라진다.
 //
 // 앱을 막 켰을 때는 그 줄이 아직 없어서, 화면을 배치할 때마다(h_viewWillLayout) 옮겨졌는지 보고 다시 시도한다.
+//
+// 한 칸의 폭은 늘 다섯 칸일 때와 같다. 설정에서 줄이면 남은 칸을 가운데에 모은다.
+static void placeTabs(UISegmentedControl *control, UINavigationBar *bar) {
+	CGFloat all = bar.bounds.size.width, width = (all - 2 * SIDE_MARGIN) / filterTitles().count * control.numberOfSegments;
+	CGRect frame = CGRectMake((all - width) / 2, 8 + gTitleExtra, width, 34);
+	if (!CGRectEqualToRect(control.frame, frame)) control.frame = frame;
+}
+
 static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
@@ -492,11 +562,30 @@ static void moveTabsBelowTitle(MPRecentsTableViewController *vc) {
 	if (control.superview != row) {
 		row.clipsToBounds = YES;
 		row.userInteractionEnabled = YES;
-		control.frame = CGRectMake(SIDE_MARGIN, 8 + gTitleExtra, bar.bounds.size.width - 2 * SIDE_MARGIN, 34);
-		control.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+		control.autoresizingMask = UIViewAutoresizingNone; // 자리는 placeTabs가 정한다
 		[row addSubview:control];
 	}
+	placeTabs(control, bar);
 }
+
+// 켜 둔 구분만큼 버튼을 만들고 지금 구분을 고른 상태로 둔다.
+static void fillTabs(UISegmentedControl *control) {
+	NSArray<NSNumber *> *shown = shownFilters();
+	BOOL same = control.numberOfSegments == shown.count;
+	for (NSUInteger i = 0; same && i < shown.count; i++)
+		same = [[control titleForSegmentAtIndex:i] isEqualToString:filterTitles()[shown[i].integerValue]];
+	if (!same) {
+		[control removeAllSegments];
+		for (NSUInteger i = 0; i < shown.count; i++) [control insertSegmentWithTitle:filterTitles()[shown[i].integerValue] atIndex:i animated:NO];
+		control.apportionsSegmentWidthsByContent = NO; // 칸 폭을 모두 같게
+		NSDictionary *font = @{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightMedium]};
+		[control setTitleTextAttributes:font forState:UIControlStateNormal];
+		[control setTitleTextAttributes:font forState:UIControlStateSelected];
+	}
+	control.selectedSegmentIndex = [shown indexOfObject:@(gFilter)];
+}
+
+static void placeSettingsButton(MPRecentsTableViewController *vc);
 
 static void setUpHeader(MPRecentsTableViewController *vc) {
 	vc.title = TITLE;
@@ -506,24 +595,15 @@ static void setUpHeader(MPRecentsTableViewController *vc) {
 
 	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
-	NSArray *titles = filterTitles();
-	if (control.numberOfSegments != titles.count) {
-		[control removeAllSegments];
-		for (NSUInteger i = 0; i < titles.count; i++) [control insertSegmentWithTitle:titles[i] atIndex:i animated:NO];
-		control.apportionsSegmentWidthsByContent = NO; // 칸 폭을 모두 같게
-		NSDictionary *font = @{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightMedium]};
-		[control setTitleTextAttributes:font forState:UIControlStateNormal];
-		[control setTitleTextAttributes:font forState:UIControlStateSelected];
-	}
-	control.selectedSegmentIndex = gFilter;
+	fillTabs(control);
 	moveTabsBelowTitle(vc);
+	placeSettingsButton(vc);
 	widenSearchBar(vc);
 	MCMAttachPhoneSearch(vc);
 }
 
 static void scrollToTop(MPRecentsTableViewController *vc) {
 	UITableView *table = vc.tableView;
-	[table layoutIfNeeded];
 	// 멀리 내려가 있던 목록을 올리면 맨 위 줄들의 높이를 그제야 재면서 iOS가 위치를 두어 줄 밀어낸다.
 	// 높이를 재게 한 다음 밀려났으면 다시 올린다. 한 번 잰 높이는 남으므로 보통 두 번째에 멈춘다.
 	for (int i = 0; i < 4; i++) {
@@ -534,16 +614,90 @@ static void scrollToTop(MPRecentsTableViewController *vc) {
 	}
 }
 
+static void selectFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
+	if (vc.isEditing) [vc setEditing:NO animated:NO];
+	gFilter = filter;
+	reloadList();
+	if ([vc respondsToSelector:@selector(setNavigationItemsForEditing:animated:)]) [vc setNavigationItemsForEditing:NO animated:NO];
+	scrollToTop(vc);
+}
+
 static void (*o_segmentChanged)(id, SEL, UISegmentedControl *);
 static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISegmentedControl *sender) {
 	if (sender != self.tableViewDisplayModeSegmentedControl) return o_segmentChanged(self, _cmd, sender);
+	NSArray<NSNumber *> *shown = shownFilters();
 	NSInteger index = sender.selectedSegmentIndex;
-	if (index < 0 || index >= (NSInteger)filterTitles().count) return;
-	[self setEditing:NO animated:NO];
-	gFilter = index;
-	reloadList();
-	if ([self respondsToSelector:@selector(setNavigationItemsForEditing:animated:)]) [self setNavigationItemsForEditing:NO animated:NO];
-	scrollToTop(self);
+	if (index >= 0 && index < (NSInteger)shown.count) selectFilter(self, shown[index].integerValue);
+}
+
+#pragma mark - 설정 버튼 (왼쪽 위)
+
+static UIBarButtonItem *gSettings;
+
+static void toggleFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
+	NSMutableArray<NSNumber *> *shown = [shownFilters() mutableCopy], *hidden = [NSMutableArray array];
+	if (![shown containsObject:@(filter)]) [shown addObject:@(filter)];
+	else if (shown.count > 1) [shown removeObject:@(filter)];
+	for (NSUInteger i = 0; i < filterTitles().count; i++)
+		if (![shown containsObject:@(i)]) [hidden addObject:@(i)];
+	[NSUserDefaults.standardUserDefaults setObject:hidden forKey:HIDDEN_FILTERS_KEY];
+
+	shown = [shownFilters() mutableCopy];
+	if (![shown containsObject:@(gFilter)]) selectFilter(vc, shown.firstObject.integerValue); // 보고 있던 구분을 껐다
+	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
+	fillTabs(control);
+	if (largeTitleRow(vc.navigationController.navigationBar) == control.superview) placeTabs(control, vc.navigationController.navigationBar);
+}
+
+// @available은 WSL의 링커가 지원하지 않는다. iOS 버전은 canStay로 확인한다.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+static UIMenu *settingsMenu(MPRecentsTableViewController *vc) {
+	NSArray<NSNumber *> *shown = shownFilters();
+	__weak MPRecentsTableViewController *weakVC = vc;
+	NSMutableArray *actions = [NSMutableArray array];
+	BOOL canStay = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){16, 0, 0}];
+	for (NSUInteger i = 0; i < filterTitles().count; i++) {
+		UIAction *action = [UIAction actionWithTitle:filterTitles()[i] image:nil identifier:nil handler:^(id _) {
+			if (!weakVC) return;
+			toggleFilter(weakVC, i);
+			gSettings.menu = settingsMenu(weakVC); // 열려 있는 메뉴의 체크 표시도 바뀐다
+		}];
+		BOOL on = [shown containsObject:@(i)];
+		action.state = on ? UIMenuElementStateOn : UIMenuElementStateOff;
+		if (on && shown.count == 1) action.attributes = UIMenuElementAttributesDisabled; // 하나는 남긴다
+		if (canStay) action.attributes |= UIMenuElementAttributesKeepsMenuPresented; // 여러 개를 이어서 고르게
+		[actions addObject:action];
+	}
+	return [UIMenu menuWithTitle:@"표시할 분류" children:actions];
+}
+#pragma clang diagnostic pop
+
+// 편집 중에는 순정 "지우기"가 이 자리를 쓴다.
+static void placeSettingsButton(MPRecentsTableViewController *vc) {
+	if (vc.isEditing || vc.navigationItem.leftBarButtonItem) return;
+	if (!gSettings) {
+		gSettings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] menu:settingsMenu(vc)];
+		gSettings.accessibilityLabel = @"설정";
+	}
+	vc.navigationItem.leftBarButtonItem = gSettings;
+}
+
+static void (*o_setNavigationItems)(id, SEL, BOOL, BOOL);
+static void h_setNavigationItems(MPRecentsTableViewController *self, SEL _cmd, BOOL editing, BOOL animated) {
+	// 전화 앱은 왼쪽 버튼을 뺐다가 다시 정한다. 그러면 열려 있던 설정 메뉴가 닫히므로 바꿀 것이 없으면 부르지 않는다.
+	// "편집"은 줄이 있을 때만 나온다.
+	UINavigationItem *item = self.navigationItem;
+	if (!self.isEditing && gSettings && item.leftBarButtonItem == gSettings && !item.rightBarButtonItem == !self.recentCalls.count) return;
+	o_setNavigationItems(self, _cmd, editing, animated);
+	if ([self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) placeSettingsButton(self);
+}
+
+// 전화 앱은 켜질 때 이 함수로 탭의 배지를 정한다. 키패드로 켜져 목록이 아직 나타나지 않아도 탭 이름은 여기서 바뀐다.
+static void (*o_updateTabBarItem)(id, SEL, unsigned long long);
+static void h_updateTabBarItem(MPRecentsTableViewController *self, SEL _cmd, unsigned long long count) {
+	replaceTabItem(self, TITLE);
+	o_updateTabBarItem(self, _cmd, count);
 }
 
 // 순정 "지우기"는 어디서 누르든 통화 기록 전체를 지운다. 지금 보고 있는 구분의 항목만 지우게 바꾼다.
@@ -592,7 +746,7 @@ static void h_viewWillAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL 
 	UITabBar *bar = self.tabBarController.tabBar;
 	if (bar && !bar.scrollEdgeAppearance) bar.scrollEdgeAppearance = bar.standardAppearance;
 	setUpHeader(self);
-	refreshMessages();
+	refreshMessages(NO);
 }
 
 // 전화 앱은 마지막 스크롤 위치를 되살리는데 문자가 섞인 목록에서는 맞지 않는다. 새로 켰을 때는 맨 위에서 시작한다.
@@ -619,7 +773,19 @@ static void h_viewWillLayout(MPRecentsTableViewController *self, SEL _cmd) {
 	UINavigationController *nav = self.navigationController;
 	if (nav.topViewController != self || !self.view.window || ![self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	UIView *row = largeTitleRow(nav.navigationBar);
-	if (row && self.tableViewDisplayModeSegmentedControl.superview != row) moveTabsBelowTitle(self);
+	if (!row) return;
+	if (self.tableViewDisplayModeSegmentedControl.superview != row) moveTabsBelowTitle(self);
+	else placeTabs(self.tableViewDisplayModeSegmentedControl, nav.navigationBar);
+}
+
+// exact는 같은 객체인지, 아니면 내용이 같은지
+static BOOL sameCalls(NSArray<CHRecentCall *> *a, NSArray<CHRecentCall *> *b, BOOL exact) {
+	if (a.count != b.count) return NO;
+	for (NSUInteger i = 0; i < a.count; i++) {
+		if (a[i] == b[i]) continue;
+		if (exact || ![a[i].uniqueId isEqualToString:b[i].uniqueId] || a[i].callStatus != b[i].callStatus || ![a[i] isEqual:b[i]]) return NO;
+	}
+	return YES;
 }
 
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
@@ -635,16 +801,25 @@ static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArr
 	// 그때는 마지막으로 받은 전체 목록을 쓴다.
 	NSArray *real = callsWithoutMessages(calls ?: @[]);
 	if (!real.count && self.navigationItem.searchController.isActive && gCalls.count) real = gCalls;
-	gCalls = real;
-	o_reloadForCalls(self, _cmd, rowsForFilter(real));
+	if (!gCalls || !sameCalls(gCalls, real, YES)) {
+		gCalls = real;
+		dropMerged();
+	}
+	if (!gMerged[gFilter]) gMerged[gFilter] = [rowsForFilter(gCalls) copy];
+	o_reloadForCalls(self, _cmd, [gMerged[gFilter] mutableCopy]); // 전화 앱이 줄을 지우며 고칠 수 있어 사본을 준다
 }
 
 // 원래 구현은 새 통화를 애니메이션으로 끼워 넣는데, 문자가 섞인 목록과 행 수가 어긋나면 크래시한다.
 // 통화가 바뀔 때마다 통째로 다시 불러 그 경로를 피한다.
+//
+// 전화 앱은 앞으로 나올 때마다 바뀐 것이 없어도 이것을 두세 번 부른다. 그때마다 다시 그리면 화면이 잠깐씩 멈춘다.
+static BOOL gContactsChanged; // 메인 스레드 전용. 통화는 같아도 이름이 달라졌을 수 있다
 static void (*o_didChangeCalls)(id, SEL, id, NSArray *);
 static void h_didChangeCalls(MPRecentsTableViewController *self, SEL _cmd, id controller, NSArray *calls) {
 	gController = self;
 	if (NSThread.isMainThread && self.isViewLoaded && !self.isEditing) {
+		if (!gContactsChanged && !self.dataSourceNeedsReload && gCalls.count && sameCalls(gCalls, callsWithoutMessages(calls ?: @[]), NO)) return;
+		gContactsChanged = NO;
 		[self reloadDataSourceForCalls:calls];
 		self.dataSourceNeedsReload = NO;
 	} else {
@@ -685,10 +860,10 @@ static UIImageView *ownIconView(UITableViewCell *cell) {
 // 전화 앱이 그려 둔 아이콘을 옮겨 오는 방식으로는 발신 아이콘이 가끔 사라진다.
 static UIImage *iconForCall(CHRecentCall *call) {
 	if (entryForCall(call)) return symbol(@"message.fill");
-	if (call.callStatus == CALL_STATUS_MISSED) return symbol(@"phone.arrow.down.left.fill"); // 순정에는 부재중 아이콘이 없다
-	if (!MCMIsOutgoing(call)) return nil;
-	UIImage *video = [call respondsToSelector:@selector(mediaType)] && call.mediaType == 2 ? symbol(@"video.arrow.up.right.fill") : nil;
-	return video ?: symbol(@"phone.arrow.up.right.fill");
+	// 순정은 발신에만 아이콘이 있다. 받은 전화와 부재중 전화는 들어오는 화살표로 표시한다.
+	NSString *arrow = MCMIsOutgoing(call) ? @"arrow.up.right.fill" : @"arrow.down.left.fill";
+	UIImage *video = [call respondsToSelector:@selector(mediaType)] && call.mediaType == 2 ? symbol([@"video." stringByAppendingString:arrow]) : nil;
+	return video ?: symbol([@"phone." stringByAppendingString:arrow]);
 }
 
 static void applyIcon(UITableViewCell *cell, CHRecentCall *call) {
@@ -998,7 +1173,7 @@ __attribute__((constructor)) static void init(void) {
 		NSMutableArray *missing = [NSMutableArray array];
 		requireMethods(VC, @"MPRecentsTableViewController", @[
 			@"viewWillAppear:", @"reloadDataSourceForCalls:", @"recentsController:didChangeCalls:", @"recentCallAtTableViewIndex:",
-			@"tableView:didSelectRowAtIndexPath:", @"recentsController", @"recentCalls", @"setDataSourceNeedsReload:", @"tableView",
+			@"tableView:didSelectRowAtIndexPath:", @"recentsController", @"recentCalls", @"dataSourceNeedsReload", @"setDataSourceNeedsReload:", @"tableView",
 		], missing);
 		requireMethods(RC, @"PHRecentsController", @[@"recentCalls", @"deleteRecentCalls:", @"deleteAllRecentCalls"], missing);
 		requireMethods(item, @"PHRecentsItem", @[
@@ -1033,6 +1208,8 @@ __attribute__((constructor)) static void init(void) {
 			HOOK("clearButtonAction:", clear),
 			HOOK("reloadDataSourceForCalls:", reloadForCalls),
 			HOOK("recentsController:didChangeCalls:", didChangeCalls),
+			HOOK("setNavigationItemsForEditing:animated:", setNavigationItems),
+			HOOK("updateTabBarItemWithCount:", updateTabBarItem),
 		};
 		Class titleLayout = NSClassFromString(@"_UINavigationBarLargeTitleViewLayout");
 		const Hook titleHooks[] = {HOOK("_textHeightForSize:titleType:", titleHeight)};
@@ -1047,10 +1224,14 @@ __attribute__((constructor)) static void init(void) {
 		os_log(gLog, "installed %d hooks", n);
 
 		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(id _) {
-			if (gController.viewIfLoaded.window) refreshMessages();
+			if (gController.viewIfLoaded.window) refreshMessages(NO);
 		}];
-		[center addObserverForName:CNContactStoreDidChangeNotification object:nil queue:nil usingBlock:^(id _) {
+		MCMObserveContacts(^{
 			dispatch_async(workQueue(), ^{ [nameCache() removeAllObjects]; });
-		}];
+			dispatch_async(dispatch_get_main_queue(), ^{ gContactsChanged = YES; });
+		});
+
+		gFilter = shownFilters().firstObject.integerValue;
+		refreshMessages(YES); // 미리 가져와서 목록이 처음 나올 때부터 문자가 섞여 있게 한다
 	}
 }

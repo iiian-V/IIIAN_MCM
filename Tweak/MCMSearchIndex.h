@@ -38,11 +38,16 @@
 
 NSData *MCMPartyKey(NSArray<NSString *> *parts);
 
+// 연락처가 실제로 바뀌었을 때만 changed를 부른다. 어느 스레드에서 불릴지는 정해져 있지 않다.
+void MCMObserveContacts(void (^changed)(void));
+
 // 자료를 가져오는 방법. 검색용 큐에서 불린다. 바뀐 것이 없으면 *unchanged를 YES로 하고 nil.
 typedef MCMRawIndex * (^MCMLoader)(int64_t lastRow, int64_t count, BOOL *unchanged, NSString **error);
 void MCMSearchSetUp(MCMLoader loader);
 void MCMSearchRefresh(BOOL onlyIfMissing); // 새 메시지나 연락처 변경이 있으면 색인을 다시 만든다
 void MCMSearchCancel(void);
 
+typedef NS_ENUM(NSInteger, MCMTexts) { MCMTextsAll, MCMTextsNormal, MCMTextsJunk, MCMTextsNone }; // 찾을 문자의 범위
+
 // 메인 스레드에서 부르고 done도 메인 스레드에서 불린다. 그사이 다른 검색이나 취소가 있으면 done은 불리지 않는다.
-void MCMSearchRun(NSString *query, NSArray<MCMParty *> *calls, void (^done)(MCMResults *results, NSString *error));
+void MCMSearchRun(NSString *query, NSArray<MCMParty *> *calls, MCMTexts texts, void (^done)(MCMResults *results, NSString *error));

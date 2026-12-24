@@ -2,6 +2,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 #import "MCMProtocol.h"
+#import "MCMSearchIndex.h"
 
 @interface CHHandle : NSObject
 + (instancetype)normalizedPhoneNumberHandleForValue:(NSString *)value isoCountryCode:(NSString *)code;
@@ -57,6 +58,7 @@ static inline BOOL MCMIsOutgoing(CHRecentCall *call) { return call.callStatus ==
 @property (readonly) UILabel *ncsecondlabel;        // NiceCaller의 셋째 줄 (번호 아래)
 @end
 
-NSArray *MCMCurrentCalls(void);               // 문자를 뺀 전체 통화. 메인 스레드에서 부른다 (Tweak.m)
+NSArray *MCMCallsForSearch(void);             // 지금 고른 구분에서 찾을 통화. 메인 스레드에서 부른다 (Tweak.m)
+MCMTexts MCMTextsForSearch(void);             // 지금 고른 구분에서 찾을 문자 (Tweak.m)
 NSXPCConnection *MCMReaderConnection(void);   // 데몬 연결. 다 쓰면 invalidate한다 (Tweak.m)
 void MCMAttachPhoneSearch(MPRecentsTableViewController *vc); // 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다 (PhoneSearch.m)

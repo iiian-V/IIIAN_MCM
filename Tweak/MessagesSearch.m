@@ -72,7 +72,7 @@ static void h_update(CKSearchViewController *self, SEL _cmd, UISearchController 
 	[self.view bringSubviewToFront:view];
 	view.hidden = NO;
 	[view showWaiting];
-	MCMSearchRun(query, nil, ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
+	MCMSearchRun(query, nil, MCMTextsAll, ^(MCMResults *results, NSString *error) { [view show:results error:error]; });
 }
 
 // 다른 경로로 순정 검색이 함께 돌아 화면이 멈추는 것을 막는다.
