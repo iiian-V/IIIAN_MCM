@@ -12,6 +12,7 @@
 @interface CHRecentCall : NSObject
 @property (nonatomic, copy) NSString *uniqueId;
 @property (nonatomic, copy) NSString *callerId;
+@property (nonatomic, readonly) NSString *callerNameForDisplay;
 @property (nonatomic, copy) NSString *serviceProvider;
 @property (nonatomic, copy) NSSet *remoteParticipantHandles;
 @property (nonatomic, retain) NSDate *date;

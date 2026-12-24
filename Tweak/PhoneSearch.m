@@ -48,6 +48,15 @@ static void openMessage(int64_t rowid) {
 	}];
 }
 
+static BOOL hasLetters(NSString *s) { return [s rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound; }
+
+// 국가 번호 없이 저장된 통화는 전화 앱이 연락처를 못 찾아 목록 자료에 번호만 들어 있다. 통화가 따로 아는 이름이 있으면 그것을 쓴다.
+static NSString *callTitle(CHRecentCall *call, NSString *listed) {
+	if (hasLetters(listed) || ![call respondsToSelector:@selector(callerNameForDisplay)]) return listed;
+	NSString *name = call.callerNameForDisplay;
+	return hasLetters(name) ? name : listed;
+}
+
 // itemForRecentCall:은 자기 큐에서 처리하므로 어느 스레드에서 불러도 된다.
 static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHRecentsController *data) {
 	NSMutableArray *calls = [NSMutableArray array];
@@ -56,7 +65,8 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 		NSString *number = withoutSuffix(call.callerId ?: @""), *pretty = prettyNumber(number);
 		NSString *kind = call.callStatus == CALL_STATUS_MISSED ? @"부재중 전화" : MCMIsOutgoing(call) ? @"발신" : @"수신";
 		MCMParty *p = [MCMParty new];
-		p.title = item.localizedTitle.length ? item.localizedTitle : pretty.length ? pretty : @"발신자 정보 없음";
+		NSString *title = callTitle(call, item.localizedTitle);
+		p.title = title.length ? title : pretty.length ? pretty : @"발신자 정보 없음";
 		p.detail = pretty.length ? [NSString stringWithFormat:@"%@ · %@", kind, pretty] : kind;
 		p.key = MCMPartyKey(@[p.title, number, domesticNumber(number), pretty]);
 		p.object = call;
@@ -92,7 +102,7 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 	NSUInteger row = [vc.recentCalls indexOfObject:call];
 	if (row != NSNotFound) return [vc tableView:vc.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
 	// 검색하는 사이에 목록이 바뀌어 그 통화가 없을 때
-	UIAlertController *alert = [UIAlertController alertControllerWithTitle:[vc.recentsController itemForRecentCall:call].localizedTitle
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:callTitle(call, [vc.recentsController itemForRecentCall:call].localizedTitle)
 	                                                               message:@"전화를 걸까요?" preferredStyle:UIAlertControllerStyleAlert];
 	[alert addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
 	[alert addAction:[UIAlertAction actionWithTitle:@"전화 걸기" style:UIAlertActionStyleDefault handler:^(id _) {
