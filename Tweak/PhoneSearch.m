@@ -48,7 +48,7 @@ static void openMessage(int64_t rowid) {
 	}];
 }
 
-static BOOL hasLetters(NSString *s) { return [s rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound; }
+static BOOL hasLetters(NSString *s) { return s && [s rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound; }
 
 // 국가 번호 없이 저장된 통화는 전화 앱이 연락처를 못 찾아 목록 자료에 번호만 들어 있다. 통화가 따로 아는 이름이 있으면 그것을 쓴다.
 static NSString *callTitle(CHRecentCall *call, NSString *listed) {
