@@ -829,6 +829,11 @@ static BOOL sameCalls(NSArray<CHRecentCall *> *a, NSArray<CHRecentCall *> *b, BO
 	return YES;
 }
 
+void MCMCatchUpCalls(void) {
+	NSArray *calls = gController.recentsController.recentCalls;
+	if (gCalls && calls.count && !sameCalls(gCalls, callsWithoutMessages(calls), NO)) reloadList();
+}
+
 static void (*o_reloadForCalls)(id, SEL, NSArray *);
 static void h_reloadForCalls(MPRecentsTableViewController *self, SEL _cmd, NSArray *calls) {
 	if (!NSThread.isMainThread || !isHistory(self)) return o_reloadForCalls(self, _cmd, calls);

@@ -121,6 +121,8 @@ static NSArray<MCMParty *> *partiesForCalls(NSArray<CHRecentCall *> *source, PHR
 		self.calls = nil;
 		self.session++;
 		if (controller.isActive) [self prepare]; // 검색창을 연 순간. 치기 시작할 때쯤 준비된다
+		// NiceCaller는 검색 중에 온 통화 변경을 목록에 전하지 않는다. 다 닫힌 다음에 직접 확인한다.
+		else dispatch_async(dispatch_get_main_queue(), ^{ if (!controller.isActive) MCMCatchUpCalls(); });
 		return;
 	}
 	if (!self.view) {

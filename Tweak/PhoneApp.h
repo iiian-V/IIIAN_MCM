@@ -62,6 +62,7 @@ static inline BOOL MCMIsOutgoing(CHRecentCall *call) { return call.callStatus ==
 
 NSArray *MCMCallsForSearch(void);             // 지금 고른 구분에서 찾을 통화. 메인 스레드에서 부른다 (Tweak.m)
 MCMTexts MCMTextsForSearch(void);             // 지금 고른 구분에서 찾을 문자 (Tweak.m)
+void MCMCatchUpCalls(void);                   // 검색하는 동안 놓친 통화가 있으면 목록을 다시 만든다 (Tweak.m)
 NSXPCConnection *MCMReaderConnection(void);   // 데몬 연결. 다 쓰면 invalidate한다 (Tweak.m)
 // 검색창에 문자 검색을 붙인다. 여러 번 불러도 된다. create면 검색창이 없을 때 만든다 (PhoneSearch.m)
 void MCMAttachPhoneSearch(MPRecentsTableViewController *vc, BOOL create);
