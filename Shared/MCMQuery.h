@@ -1,6 +1,11 @@
 // sms.db 조회문. tests/test_query.py가 이 파일의 문자열을 그대로 꺼내 검증한다.
 #pragma once
 
+// 문자가 바뀌었는지 비교하는 값. 읽음 표시처럼 목록과 상관없는 변경에는 달라지지 않는다.
+#define MCM_STATE_QUERY \
+	"SELECT COALESCE(max(message_id), 0) || '|' || count(*) || '|' || (SELECT count(*) FROM chat WHERE is_filtered = 2) " \
+	"FROM chat_message_join"
+
 // chat_message_join과 INNER JOIN이므로 "최근 삭제된 항목"의 문자는 나오지 않는다.
 // item_type != 0: 그룹 이름 변경 등 시스템 항목 / associated_message_type != 0: 탭백
 // chat.style 43 = 그룹 대화

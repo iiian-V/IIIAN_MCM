@@ -47,4 +47,17 @@ assert sorted(by['group-out'][11].split('\n')) == ['+821011112222', '+8210333344
 assert len(got[0]) == 12
 assert [r[0] for r in db.execute(query, (2, 0))] == ['short', 'group-out']
 assert [r[0] for r in db.execute(query, (100, 1))] == ['junk']
+state_query = ''.join(re.findall(r'"((?:[^"\\]|\\.)*)"', header.split('#define MCM_STATE_QUERY', 1)[1].split('\n\n', 1)[0]))
+def state():
+    return db.execute(state_query).fetchone()[0]
+before = state()
+assert before == '9|8|1', before
+db.execute("UPDATE message SET text = '읽음' WHERE ROWID = 1")
+assert state() == before                                  # 목록과 상관없는 변경
+db.execute("INSERT INTO chat_message_join VALUES (1, 10)")
+assert state() != before; before = state()                # 새 문자
+db.execute("UPDATE chat SET is_filtered = 2 WHERE ROWID = 3")
+assert state() != before; before = state()                # 스팸으로 분류
+db.execute("DELETE FROM chat_message_join WHERE message_id = 1")
+assert state() != before                                  # 삭제
 print('query: ok')

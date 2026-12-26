@@ -27,5 +27,8 @@
 - (void)fetchSearchIndexIfChangedFrom:(int64_t)lastRow
                                 count:(int64_t)count
                                 reply:(void (^)(NSData *header, NSData *rows, NSData *text, NSString *error))reply;
+// 문자가 늘거나 줄거나 스팸 분류가 바뀔 때까지 기다렸다가 답한다. state는 지난번 답을 그대로 넘긴다(처음에는 nil, 바로 답한다).
+// 그만 기다리려면 연결을 끊는다.
+- (void)waitForChangeFrom:(NSString *)state reply:(void (^)(NSString *state))reply;
 - (void)fetchGuidForMessage:(int64_t)rowid reply:(void (^)(NSString *guid))reply;
 @end

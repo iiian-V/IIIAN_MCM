@@ -2,6 +2,7 @@
 // - launchd가 요청이 있을 때만 띄우고, 한동안 요청이 없으면 스스로 끝난다.
 // - 문자 내용은 파일이나 로그에 남기지 않는다.
 #import <Foundation/Foundation.h>
+#import <fcntl.h>
 #import <mach/message.h>
 #import <objc/message.h>
 #import <os/log.h>
@@ -16,6 +17,7 @@
 #define MAX_LIMIT 5000
 #define MAX_BODY 2000
 #define IDLE_SECONDS 60
+#define SETTLE_MS 200 // 문자 하나가 저장될 때 파일이 여러 번 바뀐다. 다 바뀐 다음에 한 번만 본다
 
 extern int proc_pidpath_audittoken(audit_token_t *token, void *buffer, uint32_t size);
 
@@ -108,6 +110,81 @@ static NSArray *readMessages(NSInteger limit, NSString **error) {
 	return result;
 }
 
+#pragma mark - 새 문자 기다리기 (모두 메인 큐에서)
+
+@interface MCMWaiter : NSObject
+@property (nonatomic, weak) NSXPCConnection *connection;
+@property (nonatomic, copy) NSString *state;
+@property (nonatomic, copy) void (^reply)(NSString *);
+@end
+@implementation MCMWaiter
+@end
+
+static NSMutableArray<MCMWaiter *> *gWaiters;
+static NSMutableDictionary<NSString *, dispatch_source_t> *gWatches; // 지켜보는 파일
+
+static NSString *databaseState(void) {
+	sqlite3 *db = NULL;
+	sqlite3_stmt *st = NULL;
+	NSString *state = nil;
+	if (sqlite3_open_v2(SMS_DB_PATH, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL) == SQLITE_OK) {
+		sqlite3_busy_timeout(db, 1000);
+		if (sqlite3_prepare_v2(db, MCM_STATE_QUERY, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) state = columnString(st, 0);
+		sqlite3_finalize(st);
+	}
+	sqlite3_close(db);
+	return state;
+}
+
+static void answerWaiters(void) {
+	NSString *state = databaseState();
+	if (!state) return; // 읽지 못했으면 다음 변경 때 다시 본다
+	for (MCMWaiter *waiter in [gWaiters copy]) {
+		if ([state isEqualToString:waiter.state]) continue;
+		[gWaiters removeObject:waiter];
+		waiter.reply(state);
+	}
+	touchIdleTimer();
+}
+
+static void databaseTouched(void) {
+	static BOOL pending;
+	if (pending) return;
+	pending = YES;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SETTLE_MS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		pending = NO;
+		if (gWaiters.count) answerWaiters();
+	});
+}
+
+// 기다리는 쪽이 있을 때만 지켜본다. 문자는 -wal 파일에 먼저 쓰인다. 그 파일은 지워졌다 다시 생기기도 해서 폴더도 함께 본다.
+static void updateWatches(void) {
+	if (!gWaiters.count) {
+		for (dispatch_source_t source in gWatches.allValues) dispatch_source_cancel(source);
+		[gWatches removeAllObjects];
+		return;
+	}
+	NSString *db = @SMS_DB_PATH;
+	for (NSString *path in @[db, [db stringByAppendingString:@"-wal"], db.stringByDeletingLastPathComponent]) {
+		if (gWatches[path]) continue;
+		int fd = open(path.fileSystemRepresentation, O_EVTONLY);
+		if (fd < 0) continue;
+		dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
+			DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME, dispatch_get_main_queue());
+		dispatch_source_set_event_handler(source, ^{
+			if (dispatch_source_get_data(source) & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+				dispatch_source_cancel(source);
+				[gWatches removeObjectForKey:path];
+			}
+			updateWatches(); // 새로 생긴 파일이 있으면 함께 본다
+			databaseTouched();
+		});
+		dispatch_source_set_cancel_handler(source, ^{ close(fd); });
+		gWatches[path] = source;
+		dispatch_resume(source);
+	}
+}
+
 @interface MCMReader : NSObject <MCMReaderProtocol, NSXPCListenerDelegate>
 @end
 
@@ -124,6 +201,18 @@ static NSArray *readMessages(NSInteger limit, NSString **error) {
 	}
 	connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(MCMReaderProtocol)];
 	connection.exportedObject = self;
+	__weak NSXPCConnection *weakConnection = connection;
+	void (^gone)(void) = ^{
+		NSXPCConnection *closed = weakConnection;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			for (MCMWaiter *waiter in [gWaiters copy])
+				if (!waiter.connection || waiter.connection == closed) [gWaiters removeObject:waiter];
+			updateWatches();
+			touchIdleTimer();
+		});
+	};
+	connection.invalidationHandler = gone;
+	connection.interruptionHandler = gone;
 	[connection resume];
 	return YES;
 }
@@ -157,6 +246,18 @@ static NSArray *readMessages(NSInteger limit, NSString **error) {
 	reply([index header], index.rows, index.text, error);
 }
 
+- (void)waitForChangeFrom:(NSString *)state reply:(void (^)(NSString *))reply {
+	MCMWaiter *waiter = [MCMWaiter new];
+	waiter.connection = [NSXPCConnection currentConnection];
+	waiter.state = state;
+	waiter.reply = reply;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[gWaiters addObject:waiter];
+		updateWatches(); // 먼저 지켜보기 시작하고 비교해야 그 사이에 온 문자를 놓치지 않는다
+		answerWaiters();
+	});
+}
+
 - (void)fetchGuidForMessage:(int64_t)rowid reply:(void (^)(NSString *))reply {
 	touchIdleTimer();
 	reply([MCMRawIndex guidForMessage:rowid]);
@@ -168,7 +269,12 @@ int main(void) {
 	@autoreleasepool {
 		gLog = os_log_create("com.iiian.mcm", "reader");
 		gIdleTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-		dispatch_source_set_event_handler(gIdleTimer, ^{ exit(0); });
+		gWaiters = [NSMutableArray array];
+		gWatches = [NSMutableDictionary dictionary];
+		dispatch_source_set_event_handler(gIdleTimer, ^{
+			if (!gWaiters.count) exit(0);
+			touchIdleTimer(); // 전화 앱이 새 문자를 기다리는 중이다
+		});
 		touchIdleTimer();
 		dispatch_resume(gIdleTimer);
 

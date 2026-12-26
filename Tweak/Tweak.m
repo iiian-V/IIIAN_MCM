@@ -411,6 +411,46 @@ static BOOL isValidMessage(NSDictionary *m) {
 	       [m[kMCMDate] isKindOfClass:NSDate.class] && [m[kMCMChat] isKindOfClass:NSNumber.class];
 }
 
+static BOOL gPositioned; // 앱을 켜고 처음 맨 위로 옮긴 뒤인지
+
+// 목록을 내려 보고 있으면 보던 줄이 그 자리에 있게 한 채로 다시 만든다. 손가락으로 움직이거나 줄을 밀어 둔 동안에는 기다린다.
+static void reloadKeepingPlace(void) {
+	MPRecentsTableViewController *vc = gController;
+	UITableView *table = vc.viewIfLoaded.window && gPositioned ? vc.tableView : nil;
+	if (!table || vc.isEditing) return reloadList();
+	if (table.isDragging || table.isDecelerating || table.isEditing) {
+		static BOOL waiting;
+		if (waiting) return;
+		waiting = YES;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+			waiting = NO;
+			reloadKeepingPlace();
+		});
+		return;
+	}
+	if (table.contentOffset.y <= 1 - table.adjustedContentInset.top) return reloadList(); // 맨 위에서는 새 줄이 바로 보이게 한다
+
+	NSMutableArray *seen = [NSMutableArray array]; // [통화 객체, 화면 위에서의 거리]
+	for (NSIndexPath *path in table.indexPathsForVisibleRows) {
+		CHRecentCall *call = [vc recentCallAtTableViewIndex:path.row];
+		if (call) [seen addObject:@[call, @([table rectForRowAtIndexPath:path].origin.y - table.contentOffset.y)]];
+	}
+	reloadList();
+	for (NSArray *pair in seen) {
+		// 묶음에 새 문자가 붙으면 그 줄은 다른 객체가 된다. 그대로 남은 첫 줄을 기준으로 삼는다.
+		NSUInteger row = [vc.recentCalls indexOfObjectIdenticalTo:pair[0]];
+		if (row == NSNotFound) continue;
+		NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:0];
+		CGFloat distance = [pair[1] doubleValue];
+		for (int i = 0; i < 4; i++) { // 줄 높이를 재면서 위치가 바뀔 수 있어 맞을 때까지 한다 (scrollToTop과 같다)
+			[table setContentOffset:CGPointMake(0, [table rectForRowAtIndexPath:path].origin.y - distance) animated:NO];
+			[table layoutIfNeeded];
+			if (fabs([table rectForRowAtIndexPath:path].origin.y - table.contentOffset.y - distance) < 1) break;
+		}
+		return;
+	}
+}
+
 static void applyMessages(NSArray *messages, NSDictionary *names) {
 	NSMutableArray *normal = [NSMutableArray array], *spam = [NSMutableArray array];
 	for (NSDictionary *m in visibleMessages(messages)) [[m[kMCMJunk] boolValue] ? spam : normal addObject:m];
@@ -429,7 +469,7 @@ static void applyMessages(NSArray *messages, NSDictionary *names) {
 	@synchronized(gEntries) {
 		gNames = names;
 	}
-	reloadList();
+	reloadKeepingPlace();
 }
 
 NSXPCConnection *MCMReaderConnection(void) {
@@ -473,6 +513,49 @@ static void refreshMessages(BOOL quiet) {
 			NSDictionary *names = namesForMessages(messages);
 			last = data;
 			finish(messages, names, nil);
+		});
+	}];
+}
+
+#pragma mark - 새 문자 기다리기 (메인 스레드 전용)
+
+static NSXPCConnection *gWatch; // 데몬이 새 문자를 기다려 주는 연결. 목록이 보일 때만 있다
+static NSString *gWatchState;   // 데몬이 마지막으로 알려 준 상태
+
+static void stopWatching(void) {
+	NSXPCConnection *connection = gWatch;
+	gWatch = nil;
+	[connection invalidate];
+}
+
+static BOOL listShowing(void) {
+	return gController.viewIfLoaded.window && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
+}
+
+static void refreshAfterChange(void) {
+	if (!gFetching) return refreshMessages(YES);
+	// 지금 가져오는 중인 자료에는 새 문자가 없을 수 있으므로 끝난 다음에 다시 가져온다
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ refreshAfterChange(); });
+}
+
+static void watchMessages(void) {
+	if (gWatch || !listShowing()) return;
+	NSXPCConnection *connection = gWatch = MCMReaderConnection();
+	id<MCMReaderProtocol> reader = [connection remoteObjectProxyWithErrorHandler:^(NSError *e) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (gWatch != connection) return; // 직접 끊은 것
+			stopWatching();
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ watchMessages(); });
+		});
+	}];
+	[reader waitForChangeFrom:gWatchState reply:^(NSString *state) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (gWatch != connection) return;
+			stopWatching();
+			if (!listShowing()) return; // 다시 나타날 때 새로 가져온다
+			gWatchState = state;
+			refreshAfterChange();
+			watchMessages();
 		});
 	}];
 }
@@ -796,9 +879,9 @@ static void h_viewDidAppear(MPRecentsTableViewController *self, SEL _cmd, BOOL a
 	placeSettingsButton(self); // 그사이 다른 트윅이 왼쪽 버튼을 바꿨으면 다시 넣는다
 	// NiceCaller는 이 훅보다 바깥에서 검색창을 준비하므로, 그 일이 끝난 다음에 다시 확인한다
 	dispatch_async(dispatch_get_main_queue(), ^{ MCMAttachPhoneSearch(self, YES); });
-	static BOOL positioned;
-	if (positioned) return;
-	positioned = YES;
+	watchMessages();
+	if (gPositioned) return;
+	gPositioned = YES;
 	moveTabsBelowTitle(self);
 	widenSearchBar(self);
 	MCMAttachPhoneSearch(self, NO);
@@ -1277,6 +1360,10 @@ __attribute__((constructor)) static void init(void) {
 
 		[center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(id _) {
 			if (gController.viewIfLoaded.window) refreshMessages(NO);
+			watchMessages();
+		}];
+		[center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(id _) {
+			stopWatching();
 		}];
 		MCMObserveContacts(^{
 			dispatch_async(workQueue(), ^{ [nameCache() removeAllObjects]; });
