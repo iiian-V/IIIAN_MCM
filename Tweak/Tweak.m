@@ -651,6 +651,7 @@ static void h_segmentChanged(MPRecentsTableViewController *self, SEL _cmd, UISeg
 #pragma mark - 설정 버튼 (왼쪽 위)
 
 static UIBarButtonItem *gSettings;
+static BOOL gTogglingFilter; // 설정 메뉴에서 구분을 켜고 끄는 중
 
 static void toggleFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
 	NSMutableArray<NSNumber *> *shown = [shownFilters() mutableCopy], *hidden = [NSMutableArray array];
@@ -661,7 +662,9 @@ static void toggleFilter(MPRecentsTableViewController *vc, MCMFilter filter) {
 	[NSUserDefaults.standardUserDefaults setObject:hidden forKey:HIDDEN_FILTERS_KEY];
 
 	shown = [shownFilters() mutableCopy];
+	gTogglingFilter = YES;
 	if (![shown containsObject:@(gFilter)]) selectFilter(vc, shown.firstObject.integerValue); // 보고 있던 구분을 껐다
+	gTogglingFilter = NO;
 	UISegmentedControl *control = vc.tableViewDisplayModeSegmentedControl;
 	fillTabs(control);
 	if (largeTitleRow(vc.navigationController.navigationBar) == control.superview) placeTabs(control, vc.navigationController.navigationBar);
@@ -691,25 +694,35 @@ static UIMenu *settingsMenu(MPRecentsTableViewController *vc) {
 }
 #pragma clang diagnostic pop
 
-// 편집 중에는 순정 "지우기"가 이 자리를 쓴다. 다른 트윅이 넣은 버튼이 있으면 그 앞에 나란히 놓는다.
+// 편집 중에는 숨긴다(순정 "지우기"나 "완료"가 이 자리를 쓴다). 평소에는 다른 버튼이 있으면 그 뒤에 나란히 놓는다.
+//
+// 반드시 맨 뒤여야 한다. leftBarButtonItem을 정하면 iOS는 맨 앞 버튼만 바꾼다. "편집"이 왼쪽에 있는 iOS에서는
+// 전화 앱이 그 방법으로 "편집"을 매번 새로 넣으므로, 이 버튼이 맨 앞에 있으면 이것만 밀려나고 "편집"이 계속 쌓인다.
 static void placeSettingsButton(MPRecentsTableViewController *vc) {
-	NSArray *others = vc.navigationItem.leftBarButtonItems ?: @[];
-	if (vc.isEditing || (gSettings && [others containsObject:gSettings])) return;
+	if (![vc respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) return;
 	if (!gSettings) {
 		gSettings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] menu:settingsMenu(vc)];
 		gSettings.accessibilityLabel = @"설정";
 	}
-	vc.navigationItem.leftBarButtonItems = [@[gSettings] arrayByAddingObjectsFromArray:others];
+	NSArray *now = vc.navigationItem.leftBarButtonItems ?: @[];
+	NSMutableArray *items = [now mutableCopy];
+	[items removeObject:gSettings];
+	if (!vc.isEditing) [items addObject:gSettings];
+	if (![items isEqualToArray:now]) vc.navigationItem.leftBarButtonItems = items;
 }
 
 static void (*o_setNavigationItems)(id, SEL, BOOL, BOOL);
 static void h_setNavigationItems(MPRecentsTableViewController *self, SEL _cmd, BOOL editing, BOOL animated) {
-	// 전화 앱은 왼쪽 버튼을 뺐다가 다시 정한다. 그러면 열려 있던 설정 메뉴가 닫히므로 바꿀 것이 없으면 부르지 않는다.
-	// "편집"은 줄이 있을 때만 나온다.
+	if (!isHistory(self)) return o_setNavigationItems(self, _cmd, editing, animated);
+	// 버튼을 다시 넣으면 열려 있던 설정 메뉴가 닫히므로 바꿀 것이 없으면 부르지 않는다. 순정 버튼은 줄이 있는지에 따라 달라진다.
+	static BOOL hadRows;
 	UINavigationItem *item = self.navigationItem;
-	if (!self.isEditing && gSettings && [item.leftBarButtonItems containsObject:gSettings] && !item.rightBarButtonItem == !self.recentCalls.count) return;
+	BOOL rows = self.recentCalls.count > 0;
+	BOOL settled = !item.rightBarButtonItem == !rows || (gTogglingFilter && rows == hadRows);
+	if (!self.isEditing && gSettings && [item.leftBarButtonItems containsObject:gSettings] && settled) return;
+	hadRows = rows;
 	o_setNavigationItems(self, _cmd, editing, animated);
-	if (isHistory(self) && [self respondsToSelector:@selector(tableViewDisplayModeSegmentedControl)]) placeSettingsButton(self);
+	placeSettingsButton(self);
 }
 
 // 전화 앱은 켜질 때 이 함수로 탭의 배지를 정한다. 키패드로 켜져 목록이 아직 나타나지 않아도 탭 이름은 여기서 바뀐다.
